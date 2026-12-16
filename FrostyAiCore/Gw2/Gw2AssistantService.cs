@@ -810,6 +810,11 @@ public sealed class Gw2AssistantService
             errors.Add($"[{lower}] Referenced Soldier '{soldierName}' is not in '{csbBundle}'.");
         }
 
+        if (root["VisualTable"] is not JsonObject)
+        {
+            errors.Add($"[{lower}] VisualTable is null. All vanilla GW2 PVZCharacterCustomizationAsset kits use a non-null CustomizationTable (use an empty UnlockParts = [] when no shared visual parts exist; null crashes the client with 0xC0000005).");
+        }
+
         if (root["IsSelectable"]?.GetValue<bool>() == true)
         {
             string iconPath = root["UIKitIconName"]?.GetValue<string>() ?? string.Empty;

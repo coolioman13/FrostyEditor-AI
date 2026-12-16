@@ -1,4 +1,4 @@
-# Example Mod: PlayableAI (`v1.0.3`)
+# Example Mod: PlayableAI (`v1.0.4`)
 
 **PlayableAI** is a full, programmatic **Plants vs. Zombies: Garden Warfare 2 (GW2)** mod built entirely with `FrostyAiCore` and `FrostySdk`'s lossless offline EBX v2 engine — no TypeSDK memory dump, no GUI clicking, and **100% reused vanilla GW2 textures, UI assets, VFX, SFX, and animations**.
 
@@ -16,7 +16,7 @@ It started as a single playable Gargantuar prototype (`PlayableGargantuar v1.0.0
 
 | Path | Purpose |
 | --- | --- |
-| [BuildPlayableAi/Program.cs](BuildPlayableAi/Program.cs) | Deterministic generator that reads a local baseline project + read-only GW2 archives and emits the complete `PlayableAI v1.0.3` git-friendly mod project (`project.json`, `.ebx.json`, cross-bundled `RES`, and `localization/us_loc` overrides). |
+| [BuildPlayableAi/Program.cs](BuildPlayableAi/Program.cs) | Deterministic generator that reads a local baseline project + read-only GW2 archives and emits the complete `PlayableAI v1.0.4` git-friendly mod project (`project.json`, `.ebx.json`, cross-bundled `RES`, and `localization/us_loc` overrides). |
 | [BuildPlayableAi/BuildPlayableAi.csproj](BuildPlayableAi/BuildPlayableAi.csproj) | .NET 8 console project referencing `FrostyAiCore`, `FrostyModSupport`, and `FrostySdk`. |
 | [VerifyPlayableAi/Program.cs](VerifyPlayableAi/Program.cs) | Automated offline verifier + `.fbmod` exporter (`v5`, `v6`, or `both`) + `mod_inspect` CAS/SHA-1 checker + optional temporary `ModData` apply check. |
 | [VerifyPlayableAi/VerifyPlayableAi.csproj](VerifyPlayableAi/VerifyPlayableAi.csproj) | .NET 8 console project for the verifier. |
@@ -179,22 +179,28 @@ Every major rule now documented in [docs/GW2_MODDING_RULES.md](../../docs/GW2_MO
    - *Fix:* Flipped `SkipDeployAnimation = false`, `SkipFireAnimation = false`, `ApplyOnCollision = ApplyOnShockwave = true` (for jumps), `DeployTime = 0.1`, and `ReactivateCooldownTime = 0`; cloned `PVZCharacterCustomPhysicsMotionComponentData` from `mpzombie_swat` (`+1` client/server component count, `+0` transform count, verified by diffing `aizombie_browncoat_base` vs `aizombie_disco`) onto all missing soldiers including baseline `mpzombie_gargantuar`; synced `CharacterPhysicsBodyData.CharacterPhysics` on all 18 mismatched soldiers; capped cloned boss physics at `Mass = 150` and `AllowedDistanceFromGround = 0.5`; moved `superjump_gargantuar` / `superjump_boss` to `weaponssharedbundleasset` only with vanilla `Blending = (0, 1, 0.25)`; and stripped RPZ special-mode components/effects from `futureimphighjump` and `roboassaultjetpackjump` (normalizing cooldowns to `3.5–4.0s`).
 10. **Variant costumes not matching `WeaponSlot_0` by default (plus overlapping Junkasaurus / Cat-Mech bodies):**
     - *Root cause:* Multi-variant kits listed all bodies in a selectable `VisualTable` `ID_M_CUST_CATEGORY_COSTUME` slot while `WeaponVisualTable` only attached props (or was `null`). Vanilla kits (`zombie_swat`, `plant_peashooter`, `plant_junkasaurus`, `zombie_zombosscat`) never put `ID_M_CUST_CATEGORY_COSTUME` inside `AddonVisualTable` (`0` across the whole game) — instead they put `[body, ...props]` inside a single `ID_M_CUST_CATEGORY_DEFAULT` (`Selectable = false`) `CustomizationUnlockParts` (`150` across the game) per `WeaponVisualPair` and omit the body from `VisualTable`. In addition, our earlier `ExtractKitDefaultVisuals` helper had inadvertently grabbed all 4 color bodies of `plant_junkasaurus` and `zombie_zombosscat` at once as stacked `DEFAULT` entries.
-    - *Fix:* Added `BodyOwnedByWeaponPairs` to `BuildKit`, updated `ExpandGargantuarBaselineKit`, and extracted `plant_junkasaurus` / `zombie_zombosscat`'s exact vanilla `WeaponVisualTable` pairs — giving all 10 multi-variant kits automatic default body + prop swapping per `WeaponSlot_0` primary with zero double-mesh overlap (and `VisualTable = null` when no shared fixed parts remain).
+    - *Fix:* Added `BodyOwnedByWeaponPairs` to `BuildKit`, updated `ExpandGargantuarBaselineKit`, and extracted `plant_junkasaurus` / `zombie_zombosscat`'s exact vanilla `WeaponVisualTable` pairs — giving all 10 multi-variant kits automatic default body + prop swapping per `WeaponSlot_0` primary with zero double-mesh overlap.
+
+### Phase 5 — `PlayableAI v1.0.4` (Client `0xC0000005` Crash on `VisualTable = null`)
+
+11. **Client `0xC0000005` crash ~16s after `SideChannel: Authenticated` (server unaffected):**
+    - *Root cause:* In `v1.0.3`, 9 of the 10 auto-paired kits (all except `zombie_browncoat`, which kept a shared default head) had no remaining `VisualTable` parts and emitted `VisualTable = null`. Unlike `WeaponVisualTable` (which is `null` on `plant_torchwood` and `zombie_hovergoat`), **0 out of 24** vanilla `PVZCharacterCustomizationAsset` kits have `VisualTable = null` — the 6 kits with no shared visual parts (`plant_junkasaurus`, `zombie_zombosscat`, `plant_lasergoat_green`, `zombie_lasergoat_purple`, and their `_cvd` variants) all use a **non-null empty `CustomizationTable` (`UnlockParts = []`)**. The GW2 client dereferenced `VisualTable` without a null check while loading kits.
+    - *Fix:* Always emit a non-null `CustomizationTable` (`UnlockParts = []` when empty) in `BuildKit` and keep the existing `VisualTable` instance cleared to `UnlockParts = []` in `ExpandGargantuarBaselineKit`. Added an automated `VisualTable == null` error check to both `VerifyPlayableAi` and `gw2_audit_mod`.
 
 ---
 
-## Verification Snapshot (`v1.0.3`, Offline)
+## Verification Snapshot (`v1.0.4`, Offline)
 
-The included `VerifyPlayableAi` tool verifies the built `v1.0.3` project offline:
+The included `VerifyPlayableAi` tool verifies the built `v1.0.4` project offline:
 - **EBX round-trip validation:** `448/448` passed (`0` failures).
 - **GW2 audit:** `passed = true`, `0` errors, `0` style notes, `2` expected team-length warnings.
 - **References & NetworkRegistry:** `0` bad `DataContainerAsset` refs, `0` missing external refs, `0` dangling internal refs, `0` legacy `peashooterinput` refs, `CSB NR` (`17,391`) & `WSB NR` (`2,555`) strictly big-endian sorted with `0` duplicates.
 - **Soldiers (34):** `0` aiming, health, NR, camera, input, `ForbiddenForHuman`, `CharacterPhysicsBodyData` mismatch, missing `PVZCharacterCustomPhysicsMotionComponentData`, or mass/ground-distance failures.
-- **Kits (34):** `0` empty `WeaponVisualTable`, `0` shared `AddonVisualTable`, `0` body/costume overlaps, `0` missing `Slot0` variant pairs, `0` unlocks outside `characterssharedbundleasset`.
+- **Kits (34):** `0` null `VisualTable`, `0` empty `WeaponVisualTable`, `0` shared `AddonVisualTable`, `0` body/costume overlaps, `0` missing `Slot0` variant pairs, `0` unlocks outside `characterssharedbundleasset`.
 - **Jumps (9) & Imitater polymorphs (4):** All pass with `ApplyOnWeaponFire = true`, `SkipDeployAnimation = false`, `SkipFireAnimation = false`, `ReactivateCooldownTime = 0`, no `SpecialMode` blockers, and verified `weaponssharedbundleasset` + WSB NR membership.
 - **Packaging & apply:** `both` export (`519` resources, `451` data blocks, `0` warnings); `PlayableAI.v5.fbmod` and `PlayableAI.v6.fbmod` both pass `mod_inspect` (`valid = true`, `497` CAS blocks — `494` compressed + `3` uncompressed fallback — `0` bad CAS blocks, `0` SHA-1 mismatches); `ApplyMods` succeeds on `.v5.fbmod` into a disposable `ModData` directory.
 
-*(Note: `v1.0.3`'s live jump feel and automatic variant model switching should still be confirmed in-game on Cypress after applying the new `PlayableAI.v5.fbmod` to both server and client.)*
+*(Note: `v1.0.4`'s live client launch, jump feel, and automatic variant model switching should be confirmed in-game on Cypress after applying the new `PlayableAI.v5.fbmod` to both server and client.)*
 
 ---
 

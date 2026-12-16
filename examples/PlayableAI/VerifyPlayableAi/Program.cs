@@ -404,7 +404,7 @@ internal static class Program
             "plant_gigatorchwood", "gnome_base", "zombie_browncoat", "zombie_goat"
         };
         var kitEntries = proj.Ebx.Where(e => e.IsAdded && e.Name.Contains("/kits/", StringComparison.OrdinalIgnoreCase)).OrderBy(e => e.Name).ToList();
-        int emptyWvt = 0, dupAvt = 0, overlapBody = 0, missingPair = 0, notInCsb = 0;
+        int emptyWvt = 0, nullVt = 0, dupAvt = 0, overlapBody = 0, missingPair = 0, notInCsb = 0;
         Console.WriteLine($"KITS ({kitEntries.Count}):");
         foreach (var ke in kitEntries)
         {
@@ -416,8 +416,15 @@ internal static class Program
 
             bool hasVtCostume = false;
             var vt = GetInt(d.Instances[0].Fields["VisualTable"]);
+            if (vt == null)
+            {
+                nullVt++;
+                Console.WriteLine($"  NULL_VT {kitId}");
+            }
+            int vtPartsCount = 0;
             if (vt?.Fields["UnlockParts"] is JsonArray vups)
             {
+                vtPartsCount = vups.Count;
                 foreach (var upRef in vups)
                 {
                     var up = GetInt(upRef)!;
@@ -482,8 +489,8 @@ internal static class Program
                 foreach (var w in s0Weapons)
                     if (!pairedMap.TryGetValue(w, out var vl) || vl.Count == 0) { missingPair++; Console.WriteLine($"  MISSING_PAIR {kitId}: {w}"); }
                 if (kitId is "plant_junkasaurus" or "zombie_zombosscat" or "zombie_gargantuar")
-                    Check(vt == null, $"{kitId} should have VisualTable == null");
-                Console.WriteLine($"  PAIRED {kitId,-22} vtNull={vt == null,-5} s0={s0Weapons.Count} wvt={pairedMap.Count} | " +
+                    Check(vt != null && vtPartsCount == 0, $"{kitId} should have non-null empty VisualTable (UnlockParts.Count == 0)");
+                Console.WriteLine($"  PAIRED {kitId,-22} vtParts={vtPartsCount} s0={s0Weapons.Count} wvt={pairedMap.Count} | " +
                     string.Join(" ; ", s0Weapons.Select(w => $"{Path.GetFileName(w)}=>[{string.Join(",", pairedMap.GetValueOrDefault(w, new()).Select(Path.GetFileName))}]")));
             }
             else if (hasVtCostume && pairedMap.Values.SelectMany(x => x).Any(v => v.Contains("/body/") || v.Contains("/costume/")))
@@ -492,8 +499,8 @@ internal static class Program
                 Console.WriteLine($"  UNEXPECTED_OVERLAP_BODY {kitId}");
             }
         }
-        Console.WriteLine($"KITS_SUMMARY emptyWvt={emptyWvt}, dupAvt={dupAvt}, overlapBody={overlapBody}, missingPair={missingPair}, notInCsb={notInCsb}");
-        Check(kitEntries.Count == 34 && emptyWvt + dupAvt + overlapBody + missingPair + notInCsb == 0, "Kit check failed");
+        Console.WriteLine($"KITS_SUMMARY nullVt={nullVt}, emptyWvt={emptyWvt}, dupAvt={dupAvt}, overlapBody={overlapBody}, missingPair={missingPair}, notInCsb={notInCsb}");
+        Check(kitEntries.Count == 34 && nullVt + emptyWvt + dupAvt + overlapBody + missingPair + notInCsb == 0, "Kit check failed");
 
         // 7. All 9 jump weapons + 4 Imitater polymorph weapons
         string[] jumpBps =

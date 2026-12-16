@@ -1685,14 +1685,13 @@ internal static class Program
             visUnlockParts.Add(IntPtr(fp.Id));
         }
 
-        DynamicEbxInstance? visTable = null;
-        if (visUnlockParts.Count > 0)
+        // Always emit a non-null VisualTable (0/24 vanilla kits have VisualTable == null;
+        // plant_junkasaurus & zombie_zombosscat use a non-null empty CustomizationTable with UnlockParts = []).
+        // Setting VisualTable = null causes a client 0xC0000005 null-dereference when loading kits.
+        var visTable = NewExported("CustomizationTable", new JsonObject
         {
-            visTable = NewExported("CustomizationTable", new JsonObject
-            {
-                ["UnlockParts"] = visUnlockParts
-            });
-        }
+            ["UnlockParts"] = visUnlockParts
+        });
 
         // WeaponTable (WeaponSlot_0..3)
         var wepTableParts = new JsonArray();
@@ -1793,7 +1792,7 @@ internal static class Program
             ["SelectableUnlocks"] = new JsonArray()
         });
 
-        rootInst.Fields["VisualTable"] = visTable != null ? IntPtr(visTable.Id) : null;
+        rootInst.Fields["VisualTable"] = IntPtr(visTable.Id);
         rootInst.Fields["WeaponTable"] = IntPtr(wepTable.Id);
         rootInst.Fields["WeaponVisualTable"] = wepVisTable != null ? IntPtr(wepVisTable.Id) : null;
         rootInst.Fields["GestureTable"] = IntPtr(gestTable.Id);
@@ -1961,17 +1960,22 @@ internal static class Program
         foreach (var v in new[] { bodyGiga, bodyClassic, bodyPirate, propPole, propCannon })
             EnsureEbxInBundle(v, CsbBundle);
 
+        // Keep the VisualTable CustomizationTable instance non-null with UnlockParts = []
+        // (0/24 vanilla kits have VisualTable == null; null crashes the GW2 client with 0xC0000005).
         var rootInst = doc.Instances[0];
         if (rootInst.Fields["VisualTable"] is JsonObject vtRef && vtRef["id"] != null)
         {
             string vtId = vtRef["id"]!.GetValue<string>();
             var vtInst = doc.Instances.FirstOrDefault(i => i.Id == vtId);
-            var dropIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { vtId };
+            var dropIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (vtInst?.Fields["UnlockParts"] is JsonArray ups)
+            {
                 foreach (var up in ups)
                     if (up?["id"] != null) dropIds.Add(up["id"]!.GetValue<string>());
-            doc.Instances.RemoveAll(i => dropIds.Contains(i.Id));
-            rootInst.Fields["VisualTable"] = null;
+                ups.Clear();
+            }
+            if (dropIds.Count > 0)
+                doc.Instances.RemoveAll(i => dropIds.Contains(i.Id));
         }
 
         // Update baseline WeaponVisualPairs for u_gigapowerpole & u_gargantuarslam (each keeps its unique AddonVisualTable)
@@ -2340,11 +2344,11 @@ internal static class Program
         // Update project metadata
         var proj = s_ws.RequireProject();
         proj.Details.Title = "PlayableAI";
-        proj.Details.Version = "1.0.3";
+        proj.Details.Version = "1.0.4";
         proj.Details.Author = "Antigravity AI (Frosty AI-Friendly)";
         proj.Details.Category = "Gameplay";
         proj.Details.Description = "Full Playable AI expansion for PvZ GW2 (Solo Play / Cypress private server). Adds 34 playable non-turret AI, bosses, Gnomes & special characters (15 Plants/Gnomes + 19 Zombies), fixes Gargantuar Super Jump and all AI jump abilities with real launch physics & custom physics motion, auto-pairs variant models/costumes with their primary weapons (Giga/Classic/Captain Smasher Gargantuar, Junkasaurus/Cat-Mech colors, Spooky/Big Squash, Royal Hypno-Flower, Super Chili Bean, Boss Torchwood, Karate Browncoat, Gnome, Goat), reworks Imitater to equip all 121 vanilla primary weapons and self-polymorph into Imitater Gargantuar/Disco/Baron/Zen Sensei, heavily buffs Hypno-Shroom and weak horde AI, enables scrollable character select, fixes booth-switch black screens and custom/ability keybinds, and includes temporary Unlock All (while active).";
-        proj.Metadata.Notes = "v1.0.3: (1) Fixed all AI jump abilities: synced CharacterPhysicsBodyData.CharacterPhysics on 18 cloned soldiers (previously stuck at mass 2000-5000), added missing PVZCharacterCustomPhysicsMotionComponentData (+1 cC/sC, +0 cX/sX) on 18 soldiers including baseline mpzombie_gargantuar, capped boss physics mass at 150 and AllowedDistanceFromGround at 0.5, fixed InjectJumpOrPolyBuff to use SkipDeployAnimation=false/SkipFireAnimation=false (matching 90/90 vanilla ApplyOnWeaponFire weapons) with ApplyOnCollision/Shockwave=true and DeployTime=0.1/ReactivateCooldown=0, moved superjump buffs to weaponssharedbundleasset only with Blending=(0,1,0.25), and stripped Foot Soldier RPZ SpecialMode from futureimphighjump/roboassaultjetpackjump + normalized AI jump cooldowns. (2) Auto-paired variant bodies/props with WeaponSlot_0 primaries via WeaponVisualTable (single DEFAULT part, unique AddonVisualTable, VisualTable COSTUME omitted to prevent double meshes) across 10 multi-variant kits (including Gargantuar and fixing 4-overlapping-body Junkasaurus/Zomboss Cat-Mech).";
+        proj.Metadata.Notes = "v1.0.4: Fixed GW2 client 0xC0000005 crash after authenticating by keeping VisualTable as a non-null empty CustomizationTable (UnlockParts = []) on all 9 kits without shared VisualTable parts (0/24 vanilla kits have VisualTable = null; plant_junkasaurus and zombie_zombosscat use empty non-null CustomizationTable, whereas WeaponVisualTable is null when empty). Builds on v1.0.3 (all AI jump fixes & 10 auto-paired multi-variant kits), v1.0.2 (venicesoldierinput* keybinds), and v1.0.1 (booth camera switch & scrollable class list).";
 
         // Load donors
         s_donorGargSoldier = s_ws.LoadEbxDocument("mods/playable_gargantuar/soldiers/mpzombie_gargantuar", fromVanillaOnly: false);
