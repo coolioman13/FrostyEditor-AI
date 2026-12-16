@@ -13,7 +13,7 @@ public class ChunkModEntry : IModEntry
     public uint RangeEnd { get; }
     public uint LogicalOffset { get; }
     public uint LogicalSize { get; }
-    public long OriginalSize => LogicalOffset & (ProfilesLibrary.MaxBufferSize - 1) | LogicalSize;
+    public long OriginalSize => (long)(LogicalOffset & (ProfilesLibrary.MaxBufferSize - 1)) + LogicalSize;
     public int H32 { get; }
     public int FirstMip { get; }
     public long Size { get; }

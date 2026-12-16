@@ -3,12 +3,42 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:viewModels="clr-namespace:FrostyEditor.ViewModels"
-             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="30"
              x:Class="FrostyEditor.Views.MenuView"
              x:CompileBindings="True"
              x:DataType="viewModels:MenuViewModel">
   <Menu>
-    <MenuItem Header="{StaticResource ID_MENU_FILE}" />
-    <MenuItem Header="{StaticResource ID_MENU_TOOLS}" />
+    <MenuItem Header="{StaticResource ID_MENU_FILE}">
+      <MenuItem Header="New Project..." Command="{Binding NewProjectCommand}" />
+      <MenuItem Header="Open Project..." Command="{Binding OpenProjectCommand}" />
+      <MenuItem Header="Save Project" Command="{Binding SaveProjectCommand}" InputGesture="Ctrl+S" />
+      <Separator />
+      <MenuItem Header="Undo" Command="{Binding UndoCommand}" InputGesture="Ctrl+Z" />
+      <MenuItem Header="Redo" Command="{Binding RedoCommand}" InputGesture="Ctrl+Y" />
+      <Separator />
+      <MenuItem Header="Export Mod (.fbmod v6 - Frosty 2.0)..." Command="{Binding ExportModV6Command}" />
+      <MenuItem Header="Export Mod (.fbmod v5 - FMM 1.0.6.x)..." Command="{Binding ExportModV5Command}" />
+      <MenuItem Header="Export Mod (Both v6 + v5)..." Command="{Binding ExportModBothCommand}" />
+      <MenuItem Header="Apply Project to ModData..." Command="{Binding ApplyToModDataCommand}" />
+      <Separator />
+      <MenuItem Header="Exit" Command="{Binding ExitCommand}" />
+    </MenuItem>
+    <MenuItem Header="{StaticResource ID_MENU_TOOLS}">
+      <MenuItem Header="Generate Type Schema Catalog" Command="{Binding GenerateSchemaCommand}" />
+      <MenuItem Header="Build Reference Index" Command="{Binding BuildReferenceIndexCommand}" />
+      <Separator />
+      <MenuItem Header="Validate Project" Command="{Binding ValidateProjectCommand}" />
+      <MenuItem Header="Audit GW2 Rules" Command="{Binding AuditGw2Command}" />
+      <Separator />
+      <MenuItem Header="Create EBX Asset..." Command="{Binding CreateEbxAssetCommand}" />
+      <MenuItem Header="Create Bundle..." Command="{Binding CreateBundleCommand}" />
+      <Separator />
+      <MenuItem Header="Open GW2 Modding Rules" Command="{Binding OpenGw2RulesCommand}" />
+    </MenuItem>
+    <MenuItem Header="_AI">
+      <MenuItem Header="{Binding BridgeMenuHeader}" Command="{Binding ToggleAiBridgeCommand}" />
+      <MenuItem Header="Copy Bridge URL &amp; Token" Command="{Binding CopyBridgeInfoCommand}" />
+      <MenuItem Header="Copy MCP Config JSON" Command="{Binding CopyMcpConfigCommand}" />
+    </MenuItem>
   </Menu>
 </UserControl>

@@ -62,6 +62,11 @@ public abstract class AssetEntry
     /// </summary>
     public readonly HashSet<int> Bundles = new();
 
+    /// <summary>
+    /// True if the primary backing file info is stored as a delta patch.
+    /// </summary>
+    public bool IsDelta => m_fileInfo?.IsDelta() == true;
+
     internal IFileInfo? FileInfo => m_fileInfo;
 
     private IFileInfo? m_fileInfo;

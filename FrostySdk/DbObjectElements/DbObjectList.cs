@@ -102,6 +102,11 @@ public class DbObjectList : DbObject, IEnumerable<DbObject>
         m_items.Add(new DbObjectBlob(value));
     }
 
+    public void RemoveAt(int index)
+    {
+        m_items.RemoveAt(index);
+    }
+
     public DbObject this[int index]
     {
         get => m_items[index];

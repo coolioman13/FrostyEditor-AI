@@ -9,6 +9,7 @@ using Frosty.Sdk.Managers.Entries;
 using Frosty.Sdk.Managers;
 using Frosty.Sdk.Interfaces;
 using static Frosty.Sdk.Sdk.TypeFlags;
+using System.Globalization;
 using System.IO;
 
 namespace Frosty.Sdk.IO;
@@ -416,7 +417,7 @@ public sealed class DbxWriter : IDisposable
             WriteFieldStart(fieldName, isArrayField, isTransient, isHidden);
         }
 
-        m_xmlWriter!.WriteValue(value.ToString("0.0######"));
+        m_xmlWriter!.WriteValue(value.ToString("R", CultureInfo.InvariantCulture));
 
         if (fieldName is not null)
         {
@@ -431,7 +432,7 @@ public sealed class DbxWriter : IDisposable
             WriteFieldStart(fieldName, isArrayField, isTransient, isHidden);
         }
 
-        m_xmlWriter!.WriteValue(value.ToString("0.0##############"));
+        m_xmlWriter!.WriteValue(value.ToString("R", CultureInfo.InvariantCulture));
 
         if (fieldName is not null)
         {
@@ -507,8 +508,8 @@ public sealed class DbxWriter : IDisposable
             }
             else
             {
-                m_xmlWriter!.WriteAttributeString("ref", "null");
-                m_xmlWriter.WriteAttributeString("partitionGuid", "null");
+                m_xmlWriter!.WriteAttributeString("ref", $"unknown\\{value.External.InstanceGuid}");
+                m_xmlWriter.WriteAttributeString("partitionGuid", value.External.PartitionGuid.ToString());
             }
         }
         else
@@ -589,7 +590,7 @@ public sealed class DbxWriter : IDisposable
                 pi.GetValue(structObj)!,
                 pi.PropertyType,
                 fieldMeta.BaseType,
-                pi.Name,
+                pi.GetName(),
                 false,
                 pi.GetCustomAttribute<IsTransientAttribute>() is not null,
                 pi.GetCustomAttribute<IsHiddenAttribute>() is not null);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -9,11 +10,9 @@ using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Frosty.Sdk;
-using Frosty.Sdk.IO;
 using Frosty.Sdk.Managers;
 using FrostyEditor.Utils;
 using FrostyEditor.Windows;
-using MsBox.Avalonia;
 
 namespace FrostyEditor.ViewModels;
 
@@ -36,14 +35,20 @@ public partial class ProfileSelectViewModel : WindowViewModel
     [ObservableProperty]
     private ProfileConfig? m_selectedProfile;
 
+    [ObservableProperty]
+    private string m_statusText = "Select a game profile or click Add.";
+
+    [ObservableProperty]
+    private bool m_isBusy;
+
     public ObservableCollection<ProfileConfig> Profiles { get; set; } = new();
 
     public ProfileSelectViewModel()
     {
-        Title = "FrostyEditor";
-        Width = Height = 500;
+        Title = "FrostyEditor (AI-Friendly)";
+        Width = Height = 520;
 
-        // init ProfilesLibrary to load all profile json files
+        Frosty.Sdk.Utils.Utils.BaseDirectory = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         ProfilesLibrary.Initialize();
 
         foreach (string profile in Config.GameProfiles)
@@ -58,6 +63,34 @@ public partial class ProfileSelectViewModel : WindowViewModel
                 Config.RemoveGame(profile);
             }
         }
+
+        // Auto-detect local PvZ: GW2 install when no profiles are configured yet (read-only).
+        if (Profiles.Count == 0)
+        {
+            string[] candidates =
+            {
+                @"C:\Program Files (x86)\Steam\steamapps\common\PVZGW2\GW2.Main_Win64_Retail.exe",
+                @"C:\Program Files\EA Games\PVZ Garden Warfare 2\GW2.Main_Win64_Retail.exe",
+                @"C:\Program Files (x86)\Origin Games\PVZ Garden Warfare 2\GW2.Main_Win64_Retail.exe"
+            };
+            foreach (string exe in candidates)
+            {
+                if (File.Exists(exe))
+                {
+                    string key = Path.GetFileNameWithoutExtension(exe);
+                    Config.AddGame(key, exe);
+                    ProfileConfig cfg = new(key);
+                    Profiles.Add(cfg);
+                    SelectedProfile = cfg;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            SelectedProfile = Profiles.FirstOrDefault();
+        }
+
         Config.Save(App.ConfigPath);
     }
 
@@ -65,24 +98,18 @@ public partial class ProfileSelectViewModel : WindowViewModel
     {
         return await Task.Run(() =>
         {
-            // init type library, this loads the EbxTypeSdk used to properly parse ebx assets
-            if (!TypeLibrary.Initialize())
+            if (File.Exists(ProfilesLibrary.SdkPath) && !TypeLibrary.IsInitialized && !TypeLibrary.Initialize())
             {
                 return false;
             }
-
-            // init resource manager, this parses the cas.cat files if they exist for easy asset lookup
-            if (!ResourceManager.Initialize())
+            if (!ResourceManager.IsInitialized && !ResourceManager.Initialize())
             {
                 return false;
             }
-
-            // init asset manager, this parses the SuperBundles and loads all the assets
-            if (!AssetManager.Initialize())
+            if (!AssetManager.IsInitialized && !AssetManager.Initialize())
             {
                 return false;
             }
-
             return true;
         });
     }
@@ -96,16 +123,15 @@ public partial class ProfileSelectViewModel : WindowViewModel
             AllowMultiple = false
         });
 
-        if (files is null)
-        {
-            return;
-        }
+        if (files is null || files.Count == 0) return;
 
         foreach (IStorageFile file in files)
         {
             string key = Path.GetFileNameWithoutExtension(file.Name);
             Config.AddGame(key, file.Path.LocalPath);
-            Profiles.Add(new ProfileConfig(key));
+            ProfileConfig cfg = new(key);
+            Profiles.Add(cfg);
+            SelectedProfile = cfg;
         }
         Config.Save(App.ConfigPath);
     }
@@ -113,77 +139,74 @@ public partial class ProfileSelectViewModel : WindowViewModel
     [RelayCommand]
     private async Task SelectProfile()
     {
-        if (SelectedProfile is not null && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktopLifetime)
+        if (IsBusy || SelectedProfile is null || Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktopLifetime)
         {
-            // TODO: add some kind of task window which shows a loading screen or sth
+            return;
+        }
 
-            FrostyLogger.Logger = new LoggerViewModel();
-
-            // set base directory to the directory containing the executable
-            Frosty.Sdk.Utils.Utils.BaseDirectory = Path.GetDirectoryName(AppContext.BaseDirectory) ?? string.Empty;
+        IsBusy = true;
+        StatusText = $"Loading {SelectedProfile.Name}...";
+        try
+        {
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            Frosty.Sdk.Utils.Utils.BaseDirectory = baseDir;
+            FrostyLogger.Logger = App.Logger;
 
             if (!ProfilesLibrary.Initialize(SelectedProfile.Key))
             {
-                goto failed;
+                throw new InvalidOperationException($"Failed to load profile '{SelectedProfile.Key}'.");
             }
 
+            string? initFsKey = null;
             if (ProfilesLibrary.RequiresInitFsKey)
             {
-                string keyPath = "Keys/initFs.key";
-                if (File.Exists(keyPath))
+                string keyPath = Path.Combine(baseDir, "Keys", "initFs.key");
+                if (!File.Exists(keyPath))
                 {
-                    using (BlockStream stream = BlockStream.FromFile(keyPath, false))
-                    {
-                        if (stream.Length != 0x10)
-                        {
-                            goto failed;
-                        }
-
-                        byte[] initFsKey = new byte[0x10];
-                        stream.ReadExactly(initFsKey);
-                        KeyManager.AddKey("InitFsKey", initFsKey);
-                    }
+                    throw new FileNotFoundException($"Missing 16-byte initFs key file at {keyPath}.");
                 }
-                else
-                {
-                    MessageBoxManager.GetMessageBoxStandard("FrostyEditor",
-                        $"Missing initFs key file at {Path.Combine(Frosty.Sdk.Utils.Utils.BaseDirectory, "initFs.key")}");
-                    goto failed;
-                }
+                initFsKey = keyPath;
             }
 
-            // init filesystem manager, this parses the layout.toc file
-            if (!FileSystemManager.Initialize(Path.GetDirectoryName(SelectedProfile.Path) ?? string.Empty))
+            // Only prompt for a TypeSDK dump on games that actually require one (EBX v6+ or stripped names).
+            bool needsSdk = (ProfilesLibrary.EbxVersion >= 6 || ProfilesLibrary.HasStrippedTypeNames) &&
+                            !File.Exists(ProfilesLibrary.SdkPath);
+            if (needsSdk)
             {
-                goto failed;
-            }
-
-            // generate sdk if needed
-            string sdkPath = ProfilesLibrary.SdkPath;
-            if (!File.Exists(sdkPath))
-            {
+                if (!FileSystemManager.IsInitialized && !FileSystemManager.Initialize(Path.GetDirectoryName(SelectedProfile.Path) ?? string.Empty))
+                {
+                    throw new InvalidOperationException("Failed to initialize FileSystemManager.");
+                }
                 ViewWindow sdkUpdateWindow = ViewWindow.Create(out SdkUpdateViewModel vm);
                 await sdkUpdateWindow.ShowDialog(desktopLifetime.MainWindow!);
                 if (!vm.GeneratedSdk)
                 {
-                    CloseWindow?.Invoke();
+                    IsBusy = false;
+                    StatusText = "SDK generation canceled.";
+                    return;
                 }
             }
 
-            if (await SetupFrostySdk())
+            string gameExe = SelectedProfile.Path;
+            await Task.Run(() => App.Workspace.WithLock(() =>
             {
-                desktopLifetime.MainWindow = new MainWindow();
+                App.Workspace.LoadGame(gameExe, baseDir, inInitFsKeyPath: initFsKey);
+                return true;
+            }));
 
-                desktopLifetime.MainWindow.Show();
-            }
-            else
-            {
-                MessageBoxManager.GetMessageBoxStandard("FrostyEditor", "Failed to initialize Frosty, for more information check the log.");
-            }
-            failed:
-            MessageBoxManager.GetMessageBoxStandard("FrostyEditor", "Failed to initialize Frosty, for more information check the log.");
-
+            desktopLifetime.MainWindow = new MainWindow();
+            desktopLifetime.MainWindow.Show();
             CloseWindow?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            App.Logger.LogError(ex.Message);
+            StatusText = $"Error: {ex.Message}";
+            await FileService.ShowMessageAsync("FrostyEditor", $"Failed to load game:\n{ex.Message}");
+        }
+        finally
+        {
+            IsBusy = false;
         }
     }
 

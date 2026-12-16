@@ -17,9 +17,9 @@ public abstract class BaseEbxWriter
     protected readonly DataStream m_stream;
     protected readonly List<IEbxInstance> m_sortedInstances = new();
 
-    protected static readonly Type s_pointerType = typeof(PointerRef);
-    protected static readonly Type s_dataContainerType = TypeLibrary.GetType("DataContainer")!.Type;
-    protected static readonly Type? s_boxedValueRefType = TypeLibrary.GetType("BoxedValueRef")?.Type;
+    protected static Type s_pointerType => typeof(PointerRef);
+    protected static Type s_dataContainerType => TypeLibrary.GetType("DataContainer")!.Type;
+    protected static Type? s_boxedValueRefType => TypeLibrary.GetType("BoxedValueRef")?.Type;
 
     protected static readonly string s_ebxNamespace = "Frostbite";
     protected static readonly string s_collectionName = "ObservableCollection`1";
@@ -70,13 +70,17 @@ public abstract class BaseEbxWriter
         int exportedInstanceCount = exportedInstances.Count;
         exportedInstances.Sort((a, b) =>
         {
-        	AssetClassGuid guidA = a.GetInstanceGuid();
-        	AssetClassGuid guidB = b.GetInstanceGuid();
-        	if (guidA.ExportedGuid == inPartition.PrimaryInstanceGuid)
-        	{
-        		return 1;
-        	}
-        	return guidB.ExportedGuid == inPartition.PrimaryInstanceGuid ? -1 : guidA.ExportedGuid.CompareTo(guidB.ExportedGuid);
+            AssetClassGuid guidA = a.GetInstanceGuid();
+            AssetClassGuid guidB = b.GetInstanceGuid();
+            if (guidA.ExportedGuid == guidB.ExportedGuid)
+            {
+                return 0;
+            }
+            if (guidA.ExportedGuid == inPartition.PrimaryInstanceGuid)
+            {
+                return -1;
+            }
+            return guidB.ExportedGuid == inPartition.PrimaryInstanceGuid ? 1 : guidA.ExportedGuid.CompareTo(guidB.ExportedGuid);
         });
 
         internalInstances.Sort(CompareInstances);

@@ -12,6 +12,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Globalization;
 
 namespace Frosty.Sdk.IO;
 
@@ -19,11 +20,8 @@ public sealed class DbxReader
 {
     private static readonly Type s_pointerType = typeof(PointerRef);
     private static readonly Type s_collectionType = typeof(ObservableCollection<>);
-    private static readonly Type? s_boxedValueRefType = TypeLibrary.GetType("BoxedValueRef")?.Type;
-    private static readonly Type? s_typeRefType = TypeLibrary.GetType("TypeRef")?.Type;
-
-    // we only want to write out properties with these flags
-    private static readonly BindingFlags s_propertyBindingFlags = BindingFlags.Public | BindingFlags.Instance;
+    private static readonly Type? s_boxedValueRefType = null;
+    private static readonly Type? s_typeRefType = null;
 
     // the loaded dbx file
     private readonly XmlDocument m_xml = new();
@@ -67,19 +65,33 @@ public sealed class DbxReader
         ReadPartition(rootNode);
 #if FROSTY_DEVELOPER
         w.Stop();
-        Console.WriteLine($"Dbx {m_filepath} read in {w.ElapsedMilliseconds} ms");
+        FrostyLogger.Logger?.LogInfo($"Dbx {m_filepath} read in {w.ElapsedMilliseconds} ms");
 #endif
         return m_ebx!;
     }
 
+    private static PropertyInfo? FindProperty(Type objType, string propName)
+    {
+        for (Type? cur = objType; cur is not null; cur = cur.BaseType)
+        {
+            foreach (PropertyInfo prop in cur.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            {
+                if (prop.Name == propName || prop.GetName() == propName)
+                {
+                    return prop;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void SetProperty(object obj, Type objType, string propName, object? propValue)
     {
-        PropertyInfo? property = objType.GetProperty(propName, s_propertyBindingFlags);
+        PropertyInfo? property = FindProperty(objType, propName);
         if (property is not null && property.CanWrite)
         {
             if (propValue is null)
             {
-                Console.WriteLine($"Null property {propName}");
                 return;
             }
             property.SetValue(obj, propValue);
@@ -88,13 +100,12 @@ public sealed class DbxReader
 
     private static void SetPropertyFromStringValue(object obj, Type objType, string propName, string propValue)
     {
-        PropertyInfo? property = objType.GetProperty(propName, s_propertyBindingFlags);
+        PropertyInfo? property = FindProperty(objType, propName);
         if (property is not null && property.CanWrite)
         {
             object? value = GetValueFromString(property.PropertyType, propValue, property.GetCustomAttribute<EbxFieldMetaAttribute>()?.Flags.GetTypeEnum());
             if (value is null)
             {
-                Console.WriteLine($"Null value {propName}");
                 return;
             }
             property.SetValue(obj, value);
@@ -105,7 +116,7 @@ public sealed class DbxReader
     {
         if (propType.IsPrimitive)
         {
-            return Convert.ChangeType(propValue, propType);
+            return Convert.ChangeType(propValue, propType, CultureInfo.InvariantCulture);
         }
 
         switch (frostbiteType)
@@ -116,43 +127,43 @@ public sealed class DbxReader
             }
             case TypeEnum.Float32:
             {
-                return ValueToPrimitive(float.Parse(propValue), propType);
+                return ValueToPrimitive(float.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Float64:
             {
-                return ValueToPrimitive(double.Parse(propValue), propType);
+                return ValueToPrimitive(double.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Int8:
             {
-                return ValueToPrimitive(sbyte.Parse(propValue), propType);
+                return ValueToPrimitive(sbyte.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Int16:
             {
-                return ValueToPrimitive(short.Parse(propValue), propType);
+                return ValueToPrimitive(short.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Int32:
             {
-                return ValueToPrimitive(int.Parse(propValue), propType);
+                return ValueToPrimitive(int.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Int64:
             {
-                return ValueToPrimitive(long.Parse(propValue), propType);
+                return ValueToPrimitive(long.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.UInt8:
             {
-                return ValueToPrimitive(byte.Parse(propValue), propType);
+                return ValueToPrimitive(byte.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.UInt16:
             {
-                return ValueToPrimitive(ushort.Parse(propValue), propType);
+                return ValueToPrimitive(ushort.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.UInt32:
             {
-                return ValueToPrimitive(uint.Parse(propValue), propType);
+                return ValueToPrimitive(uint.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.UInt64:
             {
-                return ValueToPrimitive(ulong.Parse(propValue), propType);
+                return ValueToPrimitive(ulong.Parse(propValue, CultureInfo.InvariantCulture), propType);
             }
             case TypeEnum.Enum:
             {
@@ -161,6 +172,10 @@ public sealed class DbxReader
             case TypeEnum.Guid:
             {
                 return ValueToPrimitive(Guid.Parse(propValue), propType);
+            }
+            case TypeEnum.Sha1:
+            {
+                return ValueToPrimitive(new Sha1(propValue), propType);
             }
             case TypeEnum.FileRef:
             {
@@ -177,7 +192,7 @@ public sealed class DbxReader
             }
             case TypeEnum.ResourceRef:
             {
-                return ValueToPrimitive(new ResourceRef(ulong.Parse(propValue, System.Globalization.NumberStyles.HexNumber)), propType);
+                return ValueToPrimitive(new ResourceRef(ulong.Parse(propValue, NumberStyles.HexNumber, CultureInfo.InvariantCulture)), propType);
             }
             default:
                 throw new NotImplementedException("Unimplemented property type: " + frostbiteType);
@@ -206,6 +221,10 @@ public sealed class DbxReader
 
         foreach(XmlNode child in partitionNode.ChildNodes)
         {
+            if (child.NodeType != XmlNodeType.Element)
+            {
+                continue;
+            }
             CreateInstance(child);
         }
 
@@ -259,9 +278,10 @@ public sealed class DbxReader
 
         string? refEbxGuid = GetAttributeValue(node, "partitionGuid");
         // external
-        if (refEbxGuid != null)
+        if (refEbxGuid != null && refEbxGuid != "null")
         {
-            Guid extGuid = Guid.Parse(refGuid.Split('\\')[1]);
+            string[] parts = refGuid.Split('\\');
+            Guid extGuid = Guid.Parse(parts.Length > 1 ? parts[1] : parts[0]);
             Guid ebxFileGuid = Guid.Parse(refEbxGuid);
             EbxImportReference import = new() { InstanceGuid = extGuid, PartitionGuid = ebxFileGuid };
             m_ebx!.AddDependency(ebxFileGuid);
@@ -376,9 +396,12 @@ public sealed class DbxReader
                                 break;
                         }
                     }
+                    else if (valueType.GetFlags().GetTypeEnum() == TypeEnum.CString || valueType.GetFlags().GetTypeEnum() == TypeEnum.String)
+                    {
+                        value = GetValueFromString(valueType.Type, string.Empty, valueType.GetFlags().GetTypeEnum());
+                    }
                     else
                     {
-                        // this should not happen
                         value = null;
                     }
 
@@ -388,7 +411,8 @@ public sealed class DbxReader
                 {
                     boxed = new BoxedValueRef();
                 }
-                SetProperty(obj, objType, GetAttributeValue(node, "name")!, ValueToPrimitive(boxed, s_boxedValueRefType!));
+                Type boxedTargetType = s_boxedValueRefType ?? TypeLibrary.GetType("BoxedValueRef")!.Type;
+                SetProperty(obj, objType, GetAttributeValue(node, "name")!, ValueToPrimitive(boxed, boxedTargetType));
                 break;
             }
             case "typeref":
@@ -405,18 +429,20 @@ public sealed class DbxReader
                     typeRef = new TypeRef();
                 }
 
-                SetProperty(obj, objType, GetAttributeValue(node, "name")!, ValueToPrimitive(typeRef, s_typeRefType!));
+                Type typeRefTargetType = s_typeRefType ?? TypeLibrary.GetType("TypeRef")!.Type;
+                SetProperty(obj, objType, GetAttributeValue(node, "name")!, ValueToPrimitive(typeRef, typeRefTargetType));
                 break;
             }
             case "delegate":
             {
                 string? typeName = GetAttributeValue(node, "typeName");
                 IType? type = typeName is null ? null : TypeLibrary.GetType(typeName);
-                PropertyInfo? property = objType.GetProperty(GetAttributeValue(node, "name")!, s_propertyBindingFlags);
+                PropertyInfo? property = FindProperty(objType, GetAttributeValue(node, "name")!);
                 if (property is not null && property.CanWrite)
                 {
                     IDelegate del = (IDelegate)Activator.CreateInstance(property.PropertyType)!;
                     del.FunctionType = type;
+                    property.SetValue(obj, del);
                 }
                 break;
             }

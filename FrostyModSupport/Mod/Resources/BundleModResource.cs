@@ -22,7 +22,7 @@ public class BundleModResource : BaseModResource
         SuperBundleHash = inStream.ReadInt32();
     }
 
-    internal BundleModResource(string inName, int inBundleHash, int inSuperBundleHash)
+    public BundleModResource(string inName, int inBundleHash, int inSuperBundleHash)
         : base(-1, inName, Sha1.Zero, 0, 0, 0,
             string.Empty, Enumerable.Empty<int>(), Enumerable.Empty<int>())
     {

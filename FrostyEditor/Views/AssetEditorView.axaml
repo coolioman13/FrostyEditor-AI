@@ -3,10 +3,94 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:viewModels="clr-namespace:FrostyEditor.ViewModels"
-             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             mc:Ignorable="d" d:DesignWidth="900" d:DesignHeight="600"
              x:Class="FrostyEditor.Views.AssetEditorView"
-             x:DataType="viewModels:AssetEditorViewModel">
-  <TextBlock Text="Please implement a PropertyGrid"
-             VerticalAlignment="Center"
-             HorizontalAlignment="Center" />
+             x:DataType="viewModels:AssetEditorViewModel"
+             x:CompileBindings="True">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="6">
+    <DockPanel Grid.Row="0" Margin="0,0,0,6">
+      <Button DockPanel.Dock="Right" Content="Reload" Command="{Binding ReloadCommand}" Margin="6,0,0,0" />
+      <TextBlock Text="{Binding Subtitle}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    </DockPanel>
+
+    <!-- EBX Editor -->
+    <TabControl Grid.Row="1" IsVisible="{Binding IsEbx}">
+      <TabItem Header="Properties">
+        <Grid RowDefinitions="Auto,Auto,*">
+          <DockPanel Grid.Row="0" Margin="0,4">
+            <Button DockPanel.Dock="Right" Content="Save Changes" Command="{Binding SavePropertiesCommand}" Margin="6,0,0,0" />
+            <TextBox Watermark="Filter fields or values..." Text="{Binding PropertyFilter}" />
+          </DockPanel>
+          <TextBlock Grid.Row="1" Text="{Binding PropertyNote}" FontSize="11" Opacity="0.75" Margin="0,0,0,4" />
+          <ScrollViewer Grid.Row="2">
+            <ItemsControl ItemsSource="{Binding VisibleProperties}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="viewModels:PropertyRow">
+                  <Grid ColumnDefinitions="180,260,80,*" Margin="0,1">
+                    <TextBlock Grid.Column="0" Text="{Binding InstanceLabel}" FontSize="11" Opacity="0.7" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding InstanceLabel}" />
+                    <TextBlock Grid.Column="1" Text="{Binding FieldPath}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="4,0" ToolTip.Tip="{Binding FieldPath}" />
+                    <TextBlock Grid.Column="2" Text="{Binding TypeHint}" FontSize="11" Opacity="0.65" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="3" Text="{Binding Value}" IsEnabled="{Binding IsEditable}" FontSize="12" Padding="4,2" MinHeight="24" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="JSON">
+        <Grid RowDefinitions="Auto,*">
+          <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,4">
+            <Button Content="Apply JSON" Command="{Binding ApplyJsonCommand}" />
+            <Button Content="Export DBX..." Command="{Binding ExportDbxCommand}" />
+          </StackPanel>
+          <TextBox Grid.Row="1" Text="{Binding JsonText}" AcceptsReturn="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="NoWrap" />
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Connections">
+        <TextBox Text="{Binding ConnectionsText}" IsReadOnly="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="NoWrap" />
+      </TabItem>
+
+      <TabItem Header="References &amp; Bundles">
+        <Grid RowDefinitions="Auto,*">
+          <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,4">
+            <Button Content="Add With Deps to Bundle..." Command="{Binding AddWithDepsToBundleCommand}" />
+          </StackPanel>
+          <TextBox Grid.Row="1" Text="{Binding ReferencesText}" IsReadOnly="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="NoWrap" />
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Diff">
+        <TextBox Text="{Binding DiffText}" IsReadOnly="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="NoWrap" />
+      </TabItem>
+    </TabControl>
+
+    <!-- RES / Chunk Viewer -->
+    <Grid Grid.Row="1" RowDefinitions="Auto,*" IsVisible="{Binding IsBinaryOrRes}">
+      <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,0,0,6" IsVisible="{Binding IsTexture}">
+        <Button Content="Export PNG/DDS..." Command="{Binding ExportTexturePngCommand}" />
+        <Button Content="Import PNG/DDS..." Command="{Binding ImportTextureImageCommand}" />
+      </StackPanel>
+      <Grid Grid.Row="1" ColumnDefinitions="*,*">
+        <TextBox Grid.Column="0" Text="{Binding InfoText}" IsReadOnly="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="Wrap" />
+        <Border Grid.Column="1" Margin="6,0,0,0" BorderThickness="1" BorderBrush="#44888888" IsVisible="{Binding IsTexture}">
+          <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+            <Image Source="{Binding TexturePreview}" Stretch="Uniform" Margin="8" />
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- InitFs Editor -->
+    <Grid Grid.Row="1" RowDefinitions="Auto,*" IsVisible="{Binding IsInitFs}">
+      <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,0,0,6">
+        <Button Content="Save InitFs File" Command="{Binding SaveInitFsCommand}" />
+      </StackPanel>
+      <TextBox Grid.Row="1" Text="{Binding InitFsText}" AcceptsReturn="True" FontFamily="Consolas,Menlo,monospace" FontSize="12" TextWrapping="NoWrap" />
+    </Grid>
+
+    <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" FontSize="11" Opacity="0.8" Margin="0,4,0,0" />
+  </Grid>
 </UserControl>

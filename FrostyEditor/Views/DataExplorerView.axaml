@@ -4,34 +4,40 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:viewModels="clr-namespace:FrostyEditor.ViewModels"
              xmlns:models="clr-namespace:FrostyEditor.Models"
-             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             mc:Ignorable="d" d:DesignWidth="360" d:DesignHeight="600"
              x:Class="FrostyEditor.Views.DataExplorerView"
              x:DataType="viewModels:DataExplorerViewModel"
              x:CompileBindings="True">
-  <Grid RowDefinitions="2*,*">
-    <TreeDataGrid Grid.Row="0" Source="{Binding FolderSource}">
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="4">
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,4">
+      <TextBox Grid.Column="0" Watermark="Filter by name or type..." Text="{Binding SearchText}" Margin="0,0,4,0" />
+      <ComboBox Grid.Column="1" ItemsSource="{Binding AssetKinds}" SelectedItem="{Binding SelectedKind}" Width="90" />
+    </Grid>
+    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10" Margin="0,0,0,4">
+      <CheckBox Content="Modified" IsChecked="{Binding ModifiedOnly}" />
+      <CheckBox Content="Added" IsChecked="{Binding AddedOnly}" />
+    </StackPanel>
+    <TreeDataGrid Grid.Row="2" Source="{Binding FolderSource}" Height="280" Margin="0,0,0,4" IsVisible="{Binding ShowFolderTree}">
       <TreeDataGrid.Resources>
-        <DataTemplate x:Key="FolderNameCell"
-                      DataType="models:FolderTreeNodeModel">
+        <DataTemplate x:Key="FolderNameCell" DataType="models:FolderTreeNodeModel">
           <StackPanel Orientation="Horizontal">
-            <Image Margin="0 0 6 0"
-                   HorizontalAlignment="Left"
-                   VerticalAlignment="Center">
+            <Image Margin="0 0 6 0" HorizontalAlignment="Left" VerticalAlignment="Center" Width="16" Height="16">
               <Image.Source>
                 <MultiBinding Converter="{x:Static viewModels:DataExplorerViewModel.FolderIconConverter}">
-                  <Binding Path="IsExpanded"/>
+                  <Binding Path="IsExpanded" />
                 </MultiBinding>
               </Image.Source>
             </Image>
-            <TextBlock Text="{Binding Name}"
-                       VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
           </StackPanel>
-        </DataTemplate> 
+        </DataTemplate>
       </TreeDataGrid.Resources>
     </TreeDataGrid>
-    <TreeDataGrid Grid.Row="1"
+    <TreeDataGrid Grid.Row="3"
+                  Name="AssetsGrid"
                   Source="{Binding AssetsSource}"
-                  ContextFlyout="{Binding ContextMenu, Mode=OneWay}">
-    </TreeDataGrid>
+                  ContextFlyout="{Binding ContextMenu, Mode=OneWay}"
+                  DoubleTapped="OnAssetsDoubleTapped" />
+    <TextBlock Grid.Row="4" Text="{Binding ResultCountText}" FontSize="11" Opacity="0.75" Margin="2,4,2,0" />
   </Grid>
 </UserControl>

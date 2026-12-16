@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using Frosty.ModSupport.Interfaces;
 using Frosty.ModSupport.Mod.Resources;
 using Frosty.Sdk;
 using Frosty.Sdk.IO;
 using Frosty.Sdk.Managers;
+using Frosty.Sdk.Managers.Infos;
 using Frosty.Sdk.Utils;
 
 namespace Frosty.ModSupport.Mod;
@@ -202,12 +205,12 @@ public class FrostyMod : IResourceContainer
     {
         int headerSize = sizeof(ulong) + sizeof(uint) +
                    sizeof(long) + sizeof(int) +
-                   ProfilesLibrary.ProfileName.Length + 1 + sizeof(uint) +
-                   inModDetails.Title.Length + 1 + inModDetails.Author.Length + 1 +
-                   inModDetails.Version.Length + 1 + inModDetails.Description.Length + 1 +
-                   inModDetails.Category.Length + 1 + inModDetails.ModPageLink.Length + 1 + 20;
+                   Encoding.UTF8.GetByteCount(ProfilesLibrary.ProfileName) + 1 + sizeof(uint) +
+                   Encoding.UTF8.GetByteCount(inModDetails.Title) + 1 + Encoding.UTF8.GetByteCount(inModDetails.Author) + 1 +
+                   Encoding.UTF8.GetByteCount(inModDetails.Version) + 1 + Encoding.UTF8.GetByteCount(inModDetails.Description) + 1 +
+                   Encoding.UTF8.GetByteCount(inModDetails.Category) + 1 + Encoding.UTF8.GetByteCount(inModDetails.ModPageLink) + 1 + 20;
 
-        Block<byte> resources = new(sizeof(int) + inResources.Length * (4 + 10)); // we just estimate a min size (ResourceIndex + Name(low estimate of 9 chars))
+        Block<byte> resources = new(0);
         using (BlockStream stream = new(resources, true))
         {
             stream.WriteInt32(inResources.Length);
@@ -218,7 +221,7 @@ public class FrostyMod : IResourceContainer
             }
         }
 
-        Block<byte> data = new(inData.Length * 100); // low estimate of the actual size
+        Block<byte> data = new(0);
         Block<byte> dataHeader = new(inData.Length * (sizeof(long) + sizeof(int)));
         using (BlockStream stream = new(dataHeader, true))
         using (BlockStream dataStream = new(data, true))
@@ -267,5 +270,169 @@ public class FrostyMod : IResourceContainer
             stream.Write(file);
             file.Dispose();
         }
+    }
+
+    /// <summary>
+    /// Saves a mod in the legacy Frosty v1 binary format (version 5) for compatibility with Frosty Mod Manager 1.0.6.x.
+    /// Note: bundle removals and FsFile entries are not supported by the v5 format and are omitted.
+    /// </summary>
+    public static void SaveV5(string inPath, BaseModResource[] inResources, Block<byte>[] inData,
+        FrostyModDetails inModDetails, uint? inHead = null)
+    {
+        uint head = inHead ?? FileSystemManager.Head;
+        Dictionary<int, int> bundleIdToNameHash = new();
+        Dictionary<int, string> superBundleIdToName = new();
+
+        if (AssetManager.IsInitialized)
+        {
+            foreach (BundleInfo b in AssetManager.EnumerateBundleInfos())
+            {
+                bundleIdToNameHash[b.Id] = Frosty.Sdk.Utils.Utils.HashString(b.Name, true);
+            }
+        }
+        if (FileSystemManager.IsInitialized)
+        {
+            foreach (SuperBundleInstallChunk sbIc in FileSystemManager.EnumerateSuperBundleInstallChunks())
+            {
+                superBundleIdToName[sbIc.Id] = sbIc.Name;
+            }
+        }
+
+        // Also register newly added bundles from this mod so their v1 name hash resolves cleanly
+        foreach (BaseModResource res in inResources)
+        {
+            if (res is BundleModResource bmr)
+            {
+                bundleIdToNameHash[bmr.BundleHash] = Frosty.Sdk.Utils.Utils.HashString(bmr.Name, true);
+            }
+        }
+
+        List<BaseModResource> v5Resources = inResources
+            .Where(r => r.Type != ModResourceType.FsFile && r.Type != ModResourceType.Invalid)
+            .ToList();
+
+        Block<byte> resources = new(0);
+        using (BlockStream stream = new(resources, true))
+        {
+            stream.WriteInt32(v5Resources.Count);
+            foreach (BaseModResource resource in v5Resources)
+            {
+                stream.WriteByte((byte)resource.Type);
+                stream.WriteInt32(resource.ResourceIndex);
+                stream.WriteNullTerminatedString(resource.Name);
+
+                if (resource.ResourceIndex != -1)
+                {
+                    stream.WriteSha1(resource.Sha1);
+                    stream.WriteInt64(resource.OriginalSize);
+                    stream.WriteByte((byte)resource.Flags);
+                    stream.WriteInt32(resource.HandlerHash);
+                    stream.WriteNullTerminatedString(resource.UserData);
+                }
+
+                List<int> addedHashes = new();
+                foreach (int bid in resource.AddedBundles)
+                {
+                    int h = bundleIdToNameHash.TryGetValue(bid, out int mapped) ? mapped : bid;
+                    if (!addedHashes.Contains(h))
+                    {
+                        addedHashes.Add(h);
+                    }
+                }
+                if (resource is ChunkModResource cmrForBundle && addedHashes.Count == 0 && cmrForBundle.AddedSuperBundles.Any())
+                {
+                    addedHashes.Add(Frosty.Sdk.Utils.Utils.HashString("chunks"));
+                }
+
+                stream.WriteInt32(addedHashes.Count);
+                foreach (int h in addedHashes)
+                {
+                    stream.WriteInt32(h);
+                }
+
+                switch (resource)
+                {
+                    case BundleModResource bundle:
+                    {
+                        string sbName = superBundleIdToName.TryGetValue(bundle.SuperBundleHash, out string? n) ? n : string.Empty;
+                        stream.WriteNullTerminatedString(sbName);
+                        stream.WriteInt32(string.IsNullOrEmpty(sbName) ? bundle.SuperBundleHash : Frosty.Sdk.Utils.Utils.HashStringA(sbName, true));
+                        break;
+                    }
+                    case ResModResource res:
+                    {
+                        stream.WriteUInt32(res.ResType);
+                        stream.WriteUInt64(res.ResRid);
+                        byte[] meta = res.ResMeta.Length == 0x10 ? res.ResMeta : new byte[0x10];
+                        stream.WriteInt32(meta.Length);
+                        stream.Write(meta);
+                        break;
+                    }
+                    case ChunkModResource chunk:
+                    {
+                        stream.WriteUInt32(chunk.RangeStart);
+                        stream.WriteUInt32(chunk.RangeEnd);
+                        stream.WriteUInt32(chunk.LogicalOffset);
+                        stream.WriteUInt32(chunk.LogicalSize);
+                        stream.WriteInt32(chunk.H32);
+                        stream.WriteInt32(chunk.FirstMip);
+                        break;
+                    }
+                }
+            }
+        }
+
+        Block<byte> data = new(0);
+        Block<byte> dataHeader = new(0);
+        using (BlockStream stream = new(dataHeader, true))
+        using (BlockStream dataStream = new(data, true))
+        {
+            foreach (Block<byte> subData in inData)
+            {
+                stream.WriteInt64(dataStream.Position);
+                stream.WriteInt64(subData.Size);
+                dataStream.Write(subData);
+            }
+        }
+
+        Block<byte> header = new(0);
+        using (BlockStream stream = new(header, true))
+        {
+            stream.WriteUInt64(Magic);
+            stream.WriteUInt32(5);
+            stream.WriteInt64(0); // placeholder for dataOffset
+            stream.WriteInt32(inData.Length);
+            // Frosty 1.0.6.x NativeWriter.WriteSizedString writes length + UTF-8 bytes without a trailing NUL.
+            byte[] profileBytes = Encoding.UTF8.GetBytes(ProfilesLibrary.ProfileName);
+            stream.Write7BitEncodedInt32(profileBytes.Length);
+            stream.Write(profileBytes);
+            stream.WriteUInt32(head);
+            stream.WriteNullTerminatedString(inModDetails.Title);
+            stream.WriteNullTerminatedString(inModDetails.Author);
+            stream.WriteNullTerminatedString(inModDetails.Category);
+            stream.WriteNullTerminatedString(inModDetails.Version);
+            stream.WriteNullTerminatedString(inModDetails.Description);
+            stream.WriteNullTerminatedString(inModDetails.ModPageLink);
+
+            long dataOffset = stream.Length + resources.Size;
+            stream.Position = sizeof(ulong) + sizeof(uint);
+            stream.WriteInt64(dataOffset);
+        }
+
+        using (FileStream fs = new(inPath, FileMode.Create, FileAccess.Write))
+        {
+            fs.Write(header);
+            fs.Write(resources);
+            if (inData.Length > 0)
+            {
+                fs.Write(dataHeader.ToSpan(0, inData.Length * sizeof(long) * 2));
+                fs.Write(data);
+            }
+        }
+
+        header.Dispose();
+        resources.Dispose();
+        dataHeader.Dispose();
+        data.Dispose();
     }
 }

@@ -26,6 +26,7 @@ public partial class FrostyModExecutor
     private readonly Dictionary<string, EbxModEntry> m_modifiedEbx = new();
     private readonly Dictionary<string, ResModEntry> m_modifiedRes = new();
     private readonly Dictionary<Guid, ChunkModEntry> m_modifiedChunks = new();
+    private readonly Dictionary<string, byte[]> m_modifiedFsFiles = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly List<IModEntry> m_handlerAssets = new();
 
@@ -50,8 +51,9 @@ public partial class FrostyModExecutor
     /// <param name="inModPaths">The full paths of the mods.</param>
     public Errors GenerateMods(string inModPackPath, IEnumerable<string> inModPaths)
     {
-        if (!FileSystemManager.Initialize(inModPackPath))
+        if (!FileSystemManager.IsInitialized)
         {
+            FrostyLogger.Logger?.LogError("FileSystemManager must be initialized with the game directory before calling GenerateMods.");
             return Errors.FailedToInitialize;
         }
 
@@ -130,16 +132,18 @@ public partial class FrostyModExecutor
             m_memoryData.TryAdd(entry.Sha1, data);
         }
 
-        // clear old generated mod data
+        // clear old generated mod data (safely removing directory junctions/symlinks without recursing into game files)
         if (Directory.Exists(inModPackPath))
         {
-            Directory.Delete(inModPackPath, true);
+            SafeDeleteDirectory(inModPackPath);
         }
         Directory.CreateDirectory(m_modDataPath);
 
         // write head to file so we know for which game version this data was generated
         File.WriteAllText(modInfosPath, JsonSerializer.Serialize(modInfos));
         File.WriteAllText(headPath, FileSystemManager.Head.ToString());
+
+        HashSet<string> createdPatchSuperBundles = new(StringComparer.OrdinalIgnoreCase);
 
         // modify the superbundles and write them to mod data
         foreach (KeyValuePair<int, SuperBundleModInfo> sb in m_superBundleModInfos)
@@ -151,6 +155,10 @@ public partial class FrostyModExecutor
             switch (FileSystemManager.BundleFormat)
             {
                 case BundleFormat.Dynamic2018:
+                    if (!File.Exists(Path.Combine(m_gamePatchPath, $"{sbIc.Name}.toc")))
+                    {
+                        createdPatchSuperBundles.Add(sbIc.Name);
+                    }
                     // clear Data so we can add only the ones we need to write to cas
                     sb.Value.Data.Clear();
                     ModDynamic2018(sbIc, sb.Value, installChunkWriter);
@@ -241,44 +249,76 @@ public partial class FrostyModExecutor
             installChunkWriter.Dispose();
         }
 
-        // create symbolic links for everything that is in gamePatchPath but not in modDataPath
+        if (createdPatchSuperBundles.Count > 0 && ProfilesLibrary.FrostbiteVersion <= "2014.4.11" && m_patchPath == FileSystemSource.Patch.Path)
+        {
+            string patchLayoutPath = Path.Combine(m_gamePatchPath, "layout.toc");
+            if (File.Exists(patchLayoutPath))
+            {
+                DbObjectDict? layout = DbObject.Deserialize(patchLayoutPath)?.AsDict();
+                if (layout is not null && layout.ContainsKey("superBundles"))
+                {
+                    foreach (DbObject sbObj in layout.AsList("superBundles"))
+                    {
+                        DbObjectDict sbDict = sbObj.AsDict();
+                        if (createdPatchSuperBundles.Contains(sbDict.AsString("name")))
+                        {
+                            sbDict.Remove("base");
+                            sbDict.Remove("same");
+                            sbDict.Set("delta", true);
+                        }
+                    }
+                    using (DataStream stream = new(File.Create(Path.Combine(m_modDataPath, "layout.toc"))))
+                    {
+                        ObfuscationHeader.Write(stream);
+                        DbObject.Serialize(stream, layout);
+                    }
+                }
+            }
+        }
+
+        if (m_modifiedFsFiles.Count > 0 && !string.IsNullOrEmpty(FileSystemManager.InitFsName))
+        {
+            WriteModifiedInitFs();
+        }
+
+        // create symbolic links (or hard links / copies without elevation) for everything in gamePatchPath not in modDataPath
         foreach (string file in Directory.EnumerateFiles(m_gamePatchPath, string.Empty, SearchOption.AllDirectories))
         {
             string modPath = Path.Combine(m_modDataPath, Path.GetRelativePath(m_gamePatchPath, file));
             if (!File.Exists(modPath))
             {
-                Directory.CreateDirectory(Directory.GetParent(modPath)!.FullName);
-                File.CreateSymbolicLink(modPath, file);
+                Frosty.Sdk.Utils.Utils.LinkFileOrCopy(modPath, file);
             }
         }
 
-        // symlink shader_cache, else dx12 games will perform not as good
+        // symlink/junction shader_cache, else dx12 games will perform not as good
         string shaderCache = Path.Combine(FileSystemManager.BasePath, "shader_cache");
         if (Directory.Exists(shaderCache))
         {
-            Directory.CreateSymbolicLink(Path.Combine(inModPackPath, "shader_cache"), shaderCache);
+            Frosty.Sdk.Utils.Utils.LinkDirectoryOrCopy(Path.Combine(inModPackPath, "shader_cache"), shaderCache);
         }
 
         if (FileSystemManager.Sources.Count > 1)
         {
-            // symlink all other sources
+            // symlink/junction all other sources
             foreach (FileSystemSource source in FileSystemManager.Sources)
             {
                 if (source.Path != m_patchPath)
                 {
                     string destPath = Path.Combine(inModPackPath, source.Path);
-                    Directory.CreateDirectory(Directory.GetParent(destPath)!.FullName);
-                    Directory.CreateSymbolicLink(destPath,
+                    Frosty.Sdk.Utils.Utils.LinkDirectoryOrCopy(destPath,
                         Path.Combine(FileSystemManager.BasePath, source.Path));
                 }
 
                 if (source.Path != FileSystemSource.Base.Path && source.Path.Contains("Data"))
                 {
-                    File.CreateSymbolicLink(
-                        Path.Combine(inModPackPath, source.Path.Replace("/Data", string.Empty),
-                            "package.mft"),
-                        Path.Combine(FileSystemManager.BasePath, source.Path.Replace("/Data", string.Empty),
-                            "package.mft"));
+                    string srcMft = Path.Combine(FileSystemManager.BasePath, source.Path.Replace("/Data", string.Empty), "package.mft");
+                    if (File.Exists(srcMft))
+                    {
+                        Frosty.Sdk.Utils.Utils.LinkFileOrCopy(
+                            Path.Combine(inModPackPath, source.Path.Replace("/Data", string.Empty), "package.mft"),
+                            srcMft);
+                    }
                 }
             }
         }
@@ -314,9 +354,9 @@ public partial class FrostyModExecutor
         string handlersDir = Path.Combine(Frosty.Sdk.Utils.Utils.BaseDirectory, "Handlers");
         Directory.CreateDirectory(handlersDir);
 
-        foreach (string handler in Directory.EnumerateFiles(handlersDir))
+        foreach (string handler in Directory.EnumerateFiles(handlersDir, "*.dll"))
         {
-            Assembly assembly = Assembly.Load(handler);
+            Assembly assembly = Assembly.LoadFrom(handler);
             foreach (Type type in assembly.ExportedTypes)
             {
                 if (typeof(IHandler).IsAssignableFrom(type))
@@ -334,7 +374,8 @@ public partial class FrostyModExecutor
 
     private void ProcessModResources(IResourceContainer container)
     {
-        foreach (BaseModResource resource in container.Resources)
+        // Process Bundle additions before asset resources so assets can target newly created bundles.
+        foreach (BaseModResource resource in container.Resources.OrderBy(r => r.Type == ModResourceType.Bundle ? 0 : 1))
         {
             Sha1 sha1 = resource.Sha1;
             HashSet<int> modifiedBundles = new();
@@ -344,7 +385,7 @@ public partial class FrostyModExecutor
                 {
                     SuperBundleModInfo sb = GetSuperBundleModInfo(bundle.SuperBundleHash);
 
-                    sb.Added.Bundles.TryAdd(bundle.BundleHash, new BundleModInfo());
+                    sb.Added.Bundles.TryAdd(bundle.BundleHash, new BundleModInfo { Name = bundle.Name });
                     m_bundleToSuperBundleMapping.TryAdd(bundle.BundleHash, bundle.SuperBundleHash);
                     break;
                 }
@@ -401,10 +442,11 @@ public partial class FrostyModExecutor
                         }
 
                         // only add asset to bundles, use base games data
-                        Block<byte> data = AssetManager.GetRawAsset(entry);
+                        Block<byte> data = GetRawOrRecompress(entry, ProfilesLibrary.EbxCompression);
                         m_memoryData.TryAdd(entry.Sha1, data);
-                        modEntry = new EbxModEntry(ebx, data.Size);
+                        modEntry = new EbxModEntry(ebx.Name, entry.Sha1, entry.OriginalSize);
                         resource.Sha1 = entry.Sha1;
+                        sha1 = entry.Sha1;
                     }
                     else
                     {
@@ -477,10 +519,11 @@ public partial class FrostyModExecutor
                         }
 
                         // only add asset to bundles, use base games data
-                        Block<byte> data = AssetManager.GetRawAsset(entry);
+                        Block<byte> data = GetRawOrRecompress(entry, ProfilesLibrary.ResCompression);
                         m_memoryData.TryAdd(entry.Sha1, data);
-                        modEntry = new ResModEntry(res, data.Size);
+                        modEntry = new ResModEntry(res.Name, entry.Sha1, entry.OriginalSize, entry.ResRid, (uint)entry.ResType, entry.ResMeta);
                         resource.Sha1 = entry.Sha1;
+                        sha1 = entry.Sha1;
                     }
                     else
                     {
@@ -554,10 +597,15 @@ public partial class FrostyModExecutor
                         }
 
                         // only add asset to bundles, use base games data
-                        Block<byte> data = AssetManager.GetRawAsset(entry);
-                        m_memoryData.TryAdd(entry.Sha1, data);
-                        modEntry = new ChunkModEntry(chunk, data.Size);
-                        resource.Sha1 = entry.Sha1;
+                        Block<byte> data = GetRawOrRecompress(entry, ProfilesLibrary.ChunkCompression);
+                        Sha1 effectiveSha1 = entry.Sha1 == Sha1.Zero ? Frosty.Sdk.Utils.Utils.GenerateSha1(data.ToSpan(0, data.Size)) : entry.Sha1;
+                        if (!m_memoryData.TryAdd(effectiveSha1, data))
+                        {
+                            data.Dispose();
+                        }
+                        modEntry = new ChunkModEntry(id, effectiveSha1, entry.LogicalOffset, entry.LogicalSize);
+                        resource.Sha1 = effectiveSha1;
+                        sha1 = effectiveSha1;
                     }
                     else
                     {
@@ -597,10 +645,14 @@ public partial class FrostyModExecutor
                     m_modifiedChunks.Add(id, modEntry);
                     break;
                 }
-                case FsFileModResource:
+                case FsFileModResource fsFile:
                 {
-                    // TODO:
-                    break;
+                    if (fsFile.ResourceIndex != -1 && !m_modifiedFsFiles.ContainsKey(fsFile.Name))
+                    {
+                        using Block<byte> payload = container.GetData(fsFile.ResourceIndex).GetData();
+                        m_modifiedFsFiles[fsFile.Name] = payload.ToArray();
+                    }
+                    continue;
                 }
                 default:
                     continue;
@@ -615,7 +667,12 @@ public partial class FrostyModExecutor
                     sb.Data.Add(sha1);
                 }
 
-                if (!sb.Modified.Bundles.TryGetValue(addedBundle, out BundleModInfo? modInfo))
+                BundleModInfo? modInfo;
+                if (sb.Added.Bundles.TryGetValue(addedBundle, out modInfo))
+                {
+                    // Target is a brand-new bundle added by a mod; append directly into its definition.
+                }
+                else if (!sb.Modified.Bundles.TryGetValue(addedBundle, out modInfo))
                 {
                     modInfo = new BundleModInfo();
                     sb.Modified.Bundles.Add(addedBundle, modInfo);
@@ -775,6 +832,86 @@ public partial class FrostyModExecutor
             return (block, false);
         }
 
-        throw new Exception();
+        throw new Exception($"Missing data for SHA1 {sha1}");
+    }
+
+    private static Block<byte> GetRawOrRecompress(AssetEntry inEntry, Frosty.Sdk.IO.Compression.CompressionType inCompression)
+    {
+        if (!inEntry.IsDelta)
+        {
+            return AssetManager.GetRawAsset(inEntry);
+        }
+        using Block<byte> uncompressed = AssetManager.GetAsset(inEntry);
+        return Cas.CompressData(uncompressed, inCompression, 0);
+    }
+
+    private static void SafeDeleteDirectory(string inPath)
+    {
+        DirectoryInfo dir = new(inPath);
+        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            dir.Delete(false);
+            return;
+        }
+        foreach (DirectoryInfo sub in dir.EnumerateDirectories())
+        {
+            SafeDeleteDirectory(sub.FullName);
+        }
+        foreach (FileInfo file in dir.EnumerateFiles())
+        {
+            file.IsReadOnly = false;
+            file.Delete();
+        }
+        dir.Delete(false);
+    }
+
+    private void WriteModifiedInitFs()
+    {
+        if (!FileSystemManager.TryResolvePath(FileSystemManager.InitFsName, out string? initFsPath))
+        {
+            FrostyLogger.Logger?.LogWarning($"Could not resolve {FileSystemManager.InitFsName} to apply FsFile overrides.");
+            return;
+        }
+
+        DbObject? rawInitFs = DbObject.Deserialize(initFsPath);
+        if (rawInitFs is null || !rawInitFs.IsList())
+        {
+            FrostyLogger.Logger?.LogWarning($"Could not deserialize {initFsPath}; encrypted initfs patching is skipped.");
+            return;
+        }
+        DbObjectList list = rawInitFs.AsList();
+
+        HashSet<string> replaced = new(StringComparer.OrdinalIgnoreCase);
+        foreach (DbObject stub in list)
+        {
+            DbObjectDict fileDict = stub.AsDict().AsDict("$file");
+            string name = fileDict.AsString("name");
+            if (m_modifiedFsFiles.TryGetValue(name, out byte[]? payload))
+            {
+                fileDict.Set("payload", payload);
+                replaced.Add(name);
+            }
+        }
+
+        foreach (KeyValuePair<string, byte[]> kv in m_modifiedFsFiles)
+        {
+            if (replaced.Contains(kv.Key))
+            {
+                continue;
+            }
+            DbObjectDict fileDict = DbObject.CreateDict("$file", 2);
+            fileDict.Set("name", kv.Key);
+            fileDict.Set("payload", kv.Value);
+            DbObjectDict stub = DbObject.CreateDict(1);
+            stub.Set("$file", fileDict);
+            list.Add(stub);
+        }
+
+        string outPath = Path.Combine(m_modDataPath, FileSystemManager.InitFsName);
+        using (DataStream stream = new(File.Create(outPath)))
+        {
+            ObfuscationHeader.Write(stream);
+            DbObject.Serialize(stream, list);
+        }
     }
 }

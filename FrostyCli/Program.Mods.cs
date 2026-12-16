@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Frosty.Ai.Core.Mod;
+using Frosty.Ai.Core.Workspace;
 using Frosty.ModSupport;
 using Frosty.ModSupport.Mod;
 using Frosty.Sdk;
@@ -96,11 +98,14 @@ internal static partial class Program
 
     private static void CreateMod(FileInfo? inGameFileInfo = null, int? inPid = null,
         FileInfo? inInitFsKeyFileInfo = null, FileInfo? inBundleKeyFileInfo = null, FileInfo? inCasKeyFileInfo = null,
-        DirectoryInfo? inProjectDirInfo = null, string? inOutputPath = null)
+        DirectoryInfo? inProjectDirInfo = null, string? inOutputPath = null, string inFormat = "v6")
     {
         if (!s_isInteractive)
         {
-            LoadGame(inGameFileInfo, inPid, inInitFsKeyFileInfo, inBundleKeyFileInfo, inCasKeyFileInfo);
+            if (!LoadGame(inGameFileInfo, inPid, inInitFsKeyFileInfo, inBundleKeyFileInfo, inCasKeyFileInfo))
+            {
+                return;
+            }
         }
 
         inProjectDirInfo ??= RequestDirectory("Pass in the path to the project directory");
@@ -111,27 +116,6 @@ internal static partial class Program
             Logger.LogErrorInternal("Project directory does not contain project.json file.");
             return;
         }
-
-        FrostyProject? project;
-        using (FileStream stream = path.OpenRead())
-        {
-            try
-            {
-                project = JsonSerializer.Deserialize<FrostyProject>(stream);
-            }
-            catch
-            {
-                project = null;
-            }
-        }
-
-        if (project is null)
-        {
-            Logger.LogErrorInternal("Failed to load project.json, maybe not a correct json file.");
-            return;
-        }
-
-        project.BasePath = path.DirectoryName ?? string.Empty;
 
         FileInfo? output;
         if (string.IsNullOrEmpty(inOutputPath))
@@ -151,6 +135,39 @@ internal static partial class Program
             return;
         }
 
+        string rawJson = File.ReadAllText(path.FullName);
+        bool useAiBuilder = !TypeLibrary.IsInitialized ||
+                            !inFormat.Equals("v6", System.StringComparison.OrdinalIgnoreCase) ||
+                            rawJson.Contains("\"schemaVersion\"", System.StringComparison.OrdinalIgnoreCase) ||
+                            rawJson.Contains("\"metadata\"", System.StringComparison.OrdinalIgnoreCase);
+
+        if (useAiBuilder)
+        {
+            ModWorkspace ws = new((lvl, msg) => FrostyLogger.Logger?.LogInfo($"[{lvl}] {msg}"));
+            ws.OpenProject(inProjectDirInfo.FullName);
+            ModBuilderService builder = new(ws);
+            System.Text.Json.Nodes.JsonObject res = builder.BuildMod(output.FullName, inFormat);
+            FrostyLogger.Logger?.LogInfo($"Built mod ({inFormat}): {res.ToJsonString()}");
+            return;
+        }
+
+        FrostyProject? project;
+        try
+        {
+            project = JsonSerializer.Deserialize<FrostyProject>(rawJson);
+        }
+        catch
+        {
+            project = null;
+        }
+
+        if (project is null)
+        {
+            Logger.LogErrorInternal("Failed to load project.json, maybe not a correct json file.");
+            return;
+        }
+
+        project.BasePath = path.DirectoryName ?? string.Empty;
         project.CompileToMod(output.FullName);
     }
 }

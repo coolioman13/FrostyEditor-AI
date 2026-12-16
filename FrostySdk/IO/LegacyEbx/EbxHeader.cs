@@ -4,7 +4,7 @@ using Frosty.Sdk.IO.Ebx;
 
 namespace Frosty.Sdk.IO.LegacyEbx;
 
-internal struct EbxHeader
+public struct EbxHeader
 {
     public EbxVersion Magic;
     public uint StringsOffset;

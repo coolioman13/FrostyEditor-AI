@@ -1,35 +1,36 @@
-using System;
+using System.Text;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Frosty.Sdk.Interfaces;
-using Pastel;
 
 namespace FrostyEditor.ViewModels;
 
 public partial class LoggerViewModel : ViewModelBase, ILogger
 {
-    private static readonly string s_info = "INFO";
-    private static readonly string s_warn = "WARN";
-    private static readonly string s_error = "ERROR";
+    private const int c_maxChars = 64000;
+    private readonly StringBuilder m_buffer = new();
+    private readonly object m_lock = new();
 
     [ObservableProperty]
-    private string? m_text;
+    private string? m_text = string.Empty;
 
-    public void LogInfo(string message)
+    public void Log(string level, string message)
     {
-        Text += $"{s_info} - {message}\n";
+        string snapshot;
+        lock (m_lock)
+        {
+            m_buffer.Append('[').Append(level).Append("] ").AppendLine(message);
+            if (m_buffer.Length > c_maxChars)
+            {
+                m_buffer.Remove(0, m_buffer.Length - c_maxChars / 2);
+            }
+            snapshot = m_buffer.ToString();
+        }
+        Dispatcher.UIThread.Post(() => Text = snapshot);
     }
 
-    public void LogWarning(string message)
-    {
-        Text += $"{s_warn} - {message}\n";
-    }
-
-    public void LogError(string message)
-    {
-        Text += $"{s_error} - {message}\n";
-    }
-
-    public void LogProgress(double progress)
-    {
-    }
+    public void LogInfo(string message) => Log("INFO", message);
+    public void LogWarning(string message) => Log("WARN", message);
+    public void LogError(string message) => Log("ERROR", message);
+    public void LogProgress(double progress) { }
 }

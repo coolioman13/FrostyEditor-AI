@@ -131,6 +131,8 @@ internal class Dynamic2018 : IDisposable
 
         BlockStream? deltaSbStream = null;
         BlockStream? baseSbStream = null;
+        Dictionary<int, (long Offset, long Size)>? baseBundleLookup = null;
+        bool isLegacyPatch = ProfilesLibrary.FrostbiteVersion <= "2014.4.11" && !isCas;
 
         // load bundles
         if (toc.ContainsKey("bundles"))
@@ -169,11 +171,34 @@ internal class Dynamic2018 : IDisposable
                     long newBundleSize;
                     bool needsOldBaseFlag = false;
 
+                    bool wroteAsDelta = false;
                     if (!inModInfo.Modified.Bundles.TryGetValue(id, out BundleModInfo? bundleModInfo))
                     {
                         if (inOnlyUseModified)
                         {
-                            // we create a new patch to a base superbundle, so we only need modified bundles
+                            // For legacy non-CAS superbundles (e.g. FB 2014.4.11 without hasBaseBundles),
+                            // a newly created patch TOC must retain unmodified bundles pointing at the base SB.
+                            if (isLegacyPatch && !inToc.ContainsKey("hasBaseBundles") && inOnlyUseModified)
+                            {
+                                bool alreadyPresent = false;
+                                foreach (DbObject existing in inToc.AsList("bundles"))
+                                {
+                                    if (existing.AsDict().AsString("id").Equals(bundleName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        alreadyPresent = true;
+                                        break;
+                                    }
+                                }
+                                if (!alreadyPresent)
+                                {
+                                    DbObjectDict passthrough = DbObject.CreateDict(4);
+                                    passthrough.Set("id", bundleName);
+                                    passthrough.Set("offset", offset);
+                                    passthrough.Set("size", size);
+                                    passthrough.Set("base", true);
+                                    inToc.AsList("bundles").Add(passthrough);
+                                }
+                            }
                             continue;
                         }
 
@@ -213,7 +238,23 @@ internal class Dynamic2018 : IDisposable
                         }
                         else
                         {
-                            ModifyAndWriteNonCasBundle(sbStream, offset, inModifiedStream, isDelta, bundleModInfo);
+                            if (isDelta)
+                            {
+                                baseBundleLookup ??= LoadBaseBundleLookup(FileSystemManager.ResolvePath(false, $"{inSbIc.Name}.toc"));
+                                long bOff = 0, bSize = 0;
+                                if (baseBundleLookup.TryGetValue(Frosty.Sdk.Utils.Utils.HashString(bundleName, true), out (long Offset, long Size) bInfo))
+                                {
+                                    bOff = bInfo.Offset;
+                                    bSize = bInfo.Size;
+                                    baseSbStream ??= BlockStream.FromFile(FileSystemManager.ResolvePath(false, $"{inSbIc.Name}.sb"), false);
+                                }
+                                ModifyAndWriteNonCasBundle(sbStream, offset, inModifiedStream, true, bundleModInfo, baseSbStream, bOff, bSize);
+                            }
+                            else
+                            {
+                                ModifyAndWriteNonCasBundle(sbStream, offset, inModifiedStream, false, bundleModInfo);
+                            }
+                            wroteAsDelta = true;
                         }
 
                         newBundleSize = inModifiedStream.Position - newOffset;
@@ -234,7 +275,7 @@ internal class Dynamic2018 : IDisposable
                         newBundle.Set("base", true);
                     }
 
-                    if (isDelta || (!needsOldBaseFlag && isBase))
+                    if (isDelta || wroteAsDelta || (!needsOldBaseFlag && isBase))
                     {
                         newBundle.Set("delta", true);
                     }
@@ -244,9 +285,37 @@ internal class Dynamic2018 : IDisposable
             }
         }
 
-        foreach (BundleModInfo bundleModInfo in inModInfo.Added.Bundles.Values)
+        if (inModInfo.Added.Bundles.Count > 0)
         {
-            FrostyLogger.Logger?.LogError("Adding bundles not yet implemented.");
+            if (!inToc.ContainsKey("bundles"))
+            {
+                inToc.Set("bundles", DbObject.CreateList("bundles", inModInfo.Added.Bundles.Count));
+            }
+            foreach (KeyValuePair<int, BundleModInfo> kv in inModInfo.Added.Bundles)
+            {
+                BundleModInfo bundleModInfo = kv.Value;
+                string newBundleName = bundleModInfo.Name ?? $"custom_{kv.Key:x8}";
+                long newOffset = inModifiedStream.Position;
+                if (isCas)
+                {
+                    WriteAddedCasBundle(newBundleName, inModifiedStream, inModInfo, bundleModInfo);
+                }
+                else
+                {
+                    WriteAddedNonCasBundle(inModifiedStream, bundleModInfo);
+                }
+                long newSize = inModifiedStream.Position - newOffset;
+                DbObjectDict addedBundle = DbObject.CreateDict(4);
+                addedBundle.Set("id", newBundleName);
+                addedBundle.Set("offset", newOffset);
+                addedBundle.Set("size", newSize);
+                if (!isCas)
+                {
+                    addedBundle.Set("delta", true);
+                }
+                inToc.AsList("bundles").Add(addedBundle);
+            }
+            inModInfo.Added.Bundles.Clear();
         }
 
         if (toc.ContainsKey("chunks"))
@@ -333,36 +402,42 @@ internal class Dynamic2018 : IDisposable
             }
         }
 
-        foreach (Guid id in inModInfo.Added.Chunks)
+        if (inModInfo.Added.Chunks.Count > 0)
         {
-            // add chunk
-            ChunkModEntry modEntry = m_modifiedChunks[id];
-            DbObjectDict newChunk = DbObject.CreateDict(3);
-
-            if (isCas)
+            if (!inToc.ContainsKey("chunks"))
             {
-                newChunk.Set("id", id);
-                newChunk.Set("sha1", modEntry.Sha1);
-
-                // add sha1 to write cas files later
-                inModInfo.Data.Add(modEntry.Sha1);
+                inToc.Set("chunks", DbObject.CreateList("chunks", inModInfo.Added.Chunks.Count));
             }
-            else
+            foreach (Guid id in inModInfo.Added.Chunks)
             {
-                newChunk.Set("id", id);
-                newChunk.Set("offset", inModifiedStream.Position);
-                newChunk.Set("size", modEntry.Size);
+                // add chunk
+                ChunkModEntry modEntry = m_modifiedChunks[id];
+                DbObjectDict newChunk = DbObject.CreateDict(3);
 
-                (Block<byte> Block, bool NeedsToDispose) data = m_getDataFun(modEntry.Sha1);
-                inModifiedStream.Write(data.Block);
-
-                if (data.NeedsToDispose)
+                if (isCas)
                 {
-                    data.Block.Dispose();
+                    newChunk.Set("id", id);
+                    newChunk.Set("sha1", modEntry.Sha1);
+                    inModInfo.Data.Add(modEntry.Sha1);
                 }
-            }
+                else
+                {
+                    newChunk.Set("id", id);
+                    newChunk.Set("offset", inModifiedStream.Position);
+                    newChunk.Set("size", modEntry.Size);
 
-            inToc.AsList("chunks").Add(newChunk);
+                    (Block<byte> Block, bool NeedsToDispose) data = m_getDataFun(modEntry.Sha1);
+                    inModifiedStream.Write(data.Block);
+
+                    if (data.NeedsToDispose)
+                    {
+                        data.Block.Dispose();
+                    }
+                }
+
+                inToc.AsList("chunks").Add(newChunk);
+            }
+            inModInfo.Added.Chunks.Clear();
         }
 
         if (isCas)
@@ -399,6 +474,12 @@ internal class Dynamic2018 : IDisposable
             DbObjectDict ebx = ebxList[i].AsDict();
 
             string name = ebx.AsString("name");
+
+            if (inBundleModInfo.Removed.Ebx.Contains(name))
+            {
+                ebxList.RemoveAt(i--);
+                continue;
+            }
 
             if (!inBundleModInfo.Modified.Ebx.Contains(name))
             {
@@ -474,6 +555,12 @@ internal class Dynamic2018 : IDisposable
             DbObjectDict res = resList[i].AsDict();
 
             string name = res.AsString("name");
+
+            if (inBundleModInfo.Removed.Res.Contains(name))
+            {
+                resList.RemoveAt(i--);
+                continue;
+            }
 
             if (!inBundleModInfo.Modified.Res.Contains(name))
             {
@@ -556,6 +643,12 @@ internal class Dynamic2018 : IDisposable
             DbObjectDict chunk = chunkList[i].AsDict();
 
             Guid chunkId = chunk.AsGuid("id");
+
+            if (inBundleModInfo.Removed.Chunks.Contains(chunkId))
+            {
+                chunkList.RemoveAt(i--);
+                continue;
+            }
 
             if (!inBundleModInfo.Modified.Chunks.Contains(chunkId))
             {
@@ -773,74 +866,275 @@ internal class Dynamic2018 : IDisposable
         DbObject.Serialize(inModifiedStream, bundle);
     }
 
-    private void ModifyAndWriteNonCasBundle(BlockStream inStream, long inOffset, BlockStream inModifiedStream, bool isDelta, BundleModInfo inModInfo)
+    private static Dictionary<int, (long Offset, long Size)> LoadBaseBundleLookup(string inBaseTocPath)
+    {
+        Dictionary<int, (long, long)> map = new();
+        if (string.IsNullOrEmpty(inBaseTocPath) || !File.Exists(inBaseTocPath))
+        {
+            return map;
+        }
+        DbObjectDict? baseToc = DbObject.Deserialize(inBaseTocPath)?.AsDict();
+        if (baseToc is null || !baseToc.ContainsKey("bundles"))
+        {
+            return map;
+        }
+        foreach (DbObject obj in baseToc.AsList("bundles"))
+        {
+            DbObjectDict bd = obj.AsDict();
+            map[Frosty.Sdk.Utils.Utils.HashString(bd.AsString("id"), true)] = (bd.AsLong("offset"), bd.AsLong("size"));
+        }
+        return map;
+    }
+
+    private void WriteAddedCasBundle(string inBundleName, BlockStream inModifiedStream, SuperBundleModInfo inModInfo, BundleModInfo inBundleModInfo)
+    {
+        DbObjectDict emptyBundle = DbObject.CreateDict(5);
+        emptyBundle.Set("name", inBundleName);
+        emptyBundle.Set("magicSalt", 0);
+        emptyBundle.Set("alignMembers", false);
+        emptyBundle.Set("ridSupport", true);
+        emptyBundle.Set("storeCompressedSizes", false);
+        emptyBundle.Set("totalSize", 0L);
+
+        using Block<byte> tmp = new(0);
+        using (BlockStream bs = new(tmp, true))
+        {
+            DbObject.Serialize(bs, emptyBundle);
+        }
+        using (BlockStream readStream = new(tmp, false))
+        {
+            ModifyAndWriteCasBundle(readStream, 0, inModifiedStream, inModInfo, inBundleModInfo);
+        }
+    }
+
+    private void WriteAddedNonCasBundle(BlockStream inModifiedStream, BundleModInfo inBundleModInfo)
+    {
+        Block<byte> bundleMeta = BinaryBundle.Create(Endian.Big, inBundleModInfo.Added.Ebx, inBundleModInfo.Added.Res,
+            inBundleModInfo.Added.Chunks, m_modifiedEbx, m_modifiedRes, m_modifiedChunks);
+
+        Block<byte> data = new(0);
+        using (BlockStream dataStream = new(data, true))
+        {
+            foreach (string name in inBundleModInfo.Added.Ebx)
+            {
+                WriteCompressedEntryBlocks(m_modifiedEbx[name], dataStream);
+            }
+            foreach (string name in inBundleModInfo.Added.Res)
+            {
+                WriteCompressedEntryBlocks(m_modifiedRes[name], dataStream);
+            }
+            foreach (Guid id in inBundleModInfo.Added.Chunks)
+            {
+                WriteCompressedEntryBlocks(m_modifiedChunks[id], dataStream);
+            }
+        }
+
+        WriteDeltaBundleEnvelope(inModifiedStream, 0, bundleMeta, data);
+        bundleMeta.Dispose();
+        data.Dispose();
+    }
+
+    private void WriteCompressedEntryBlocks(Frosty.ModSupport.Interfaces.IModEntry inEntry, BlockStream inDataStream)
+    {
+        (Block<byte> Block, bool NeedsToDispose) data = m_getDataFun(inEntry.Sha1);
+        int shift = 0;
+        if (inEntry is ChunkModEntry chunk && chunk.FirstMip > 0 && chunk.RangeStart > 0 && chunk.RangeStart < data.Block.Size)
+        {
+            shift = (int)chunk.RangeStart;
+            data.Block.Shift(shift);
+        }
+
+        uint blockCount = Cas.CountCompressedBlocks(data.Block.ToSpan(0, data.Block.Size));
+        if (blockCount > 0)
+        {
+            inDataStream.WriteUInt32(blockCount | 0x30000000u, Endian.Big);
+            inDataStream.Write(data.Block);
+        }
+
+        if (shift > 0 && !data.NeedsToDispose)
+        {
+            data.Block.ResetShift();
+        }
+        if (data.NeedsToDispose)
+        {
+            data.Block.Dispose();
+        }
+    }
+
+    private static uint CountBaseBundleBlocks(BlockStream inBaseStream, long inEndOffset)
+    {
+        uint count = 0;
+        while (inBaseStream.Position < inEndOffset)
+        {
+            Cas.GetUncompressedSize(inBaseStream);
+            count++;
+        }
+        return count;
+    }
+
+    private static Block<byte> GetEffectiveCompressedAsset(Frosty.ModSupport.Interfaces.IModEntry inEntry)
+    {
+        Frosty.Sdk.Managers.Entries.AssetEntry? asset = inEntry switch
+        {
+            EbxModEntry e => AssetManager.GetEbxAssetEntry(e.Name),
+            ResModEntry r => AssetManager.GetResAssetEntry(r.Name),
+            ChunkModEntry c => AssetManager.GetChunkAssetEntry(c.Id),
+            _ => null
+        };
+
+        if (asset is null)
+        {
+            throw new InvalidDataException($"Untouched asset missing from AssetManager while rewriting delta bundle: {inEntry}");
+        }
+
+        if (inEntry is ChunkModEntry cm && cm.LogicalOffset > 0)
+        {
+            uint maxBuf = (uint)ProfilesLibrary.MaxBufferSize;
+            uint alignedOffset = cm.LogicalOffset & ~(maxBuf - 1);
+            uint bundledLen = (cm.LogicalOffset & (maxBuf - 1)) + cm.LogicalSize;
+            using Block<byte> full = AssetManager.GetAsset(asset);
+            int start = full.Size >= alignedOffset + bundledLen ? (int)alignedOffset : 0;
+            int len = Math.Min((int)bundledLen, full.Size - start);
+            Block<byte> slice = new(len);
+            full.ToSpan(start, len).CopyTo(slice.ToSpan(0, len));
+            Block<byte> compressed = Cas.CompressData(slice, ProfilesLibrary.TextureChunkCompression, 0);
+            slice.Dispose();
+            return compressed;
+        }
+
+        if (!asset.IsDelta)
+        {
+            return AssetManager.GetRawAsset(asset);
+        }
+
+        using Block<byte> raw = AssetManager.GetAsset(asset);
+        Frosty.Sdk.IO.Compression.CompressionType comp = inEntry switch
+        {
+            EbxModEntry => ProfilesLibrary.EbxCompression,
+            ResModEntry => ProfilesLibrary.ResCompression,
+            ChunkModEntry => ProfilesLibrary.ChunkCompression,
+            _ => Frosty.Sdk.IO.Compression.CompressionType.LZ4
+        };
+        return Cas.CompressData(raw, comp, 0);
+    }
+
+    private static void WriteDeltaBundleEnvelope(BlockStream inOut, uint inBaseMetaSize, Block<byte> inBundleMeta, Block<byte> inData)
+    {
+        uint newMetaPayloadSize = (uint)(inBundleMeta.Size - 4);
+        uint patchedMetaSize = 4 + (inBaseMetaSize > 0 ? 4u : 0u) + 4u + newMetaPayloadSize;
+
+        inOut.WriteUInt32(1, Endian.Big);
+        inOut.WriteUInt32(0, Endian.Big);
+        inOut.WriteUInt32(patchedMetaSize, Endian.Big);
+        inOut.WriteInt32(inData.Size, Endian.Big);
+
+        inOut.WriteUInt32(newMetaPayloadSize, Endian.Big);
+        if (inBaseMetaSize > 0)
+        {
+            inOut.WriteUInt32(inBaseMetaSize | 0x40000000u, Endian.Big);
+        }
+        inOut.WriteUInt32(newMetaPayloadSize | 0x80000000u, Endian.Big);
+        inOut.Write(inBundleMeta.ToSpan(4, (int)newMetaPayloadSize));
+        if (inData.Size > 0)
+        {
+            inOut.Write(inData);
+        }
+    }
+
+    private void ModifyAndWriteNonCasBundle(BlockStream inStream, long inOffset, BlockStream inModifiedStream, bool isDelta,
+        BundleModInfo inModInfo, BlockStream? inBaseStream = null, long inBaseOffset = 0, long inBaseSize = 0)
     {
         inStream.Position = inOffset;
-        FrostyLogger.Logger?.LogWarning("Non cas superbundle, there might be some issues.");
 
         uint baseBundleSize;
         Block<byte> bundleMeta;
         Block<byte> data = new(0);
-        BlockStream dataStream = new(data, true);
-        if (isDelta)
+        uint maxBuf = (uint)ProfilesLibrary.MaxBufferSize;
+
+        using (BlockStream dataStream = new(data, true))
         {
-            throw new NotImplementedException();
-        }
-        else
-        {
-            baseBundleSize = (uint)inStream.Position;
-            bundleMeta = BinaryBundle.Modify(inStream, inModInfo, m_modifiedEbx, m_modifiedRes, m_modifiedChunks,
-                (entry, i, isAdded, isModified, originalSize) =>
+            if (isDelta)
+            {
+                BlockStream? baseSlice = null;
+                if (inBaseStream is not null && inBaseSize > 0)
                 {
-                    if (!isModified)
+                    inBaseStream.Position = inBaseOffset;
+                    baseSlice = inBaseStream;
+                }
+
+                using Block<byte> reconstructedMeta = Sdk.IO.BinaryBundle.ReconstructDeltaMeta(inStream, baseSlice, out baseBundleSize);
+                uint baseBlockCount = 0;
+                if (baseSlice is not null && inBaseSize > 0)
+                {
+                    baseBlockCount = CountBaseBundleBlocks(baseSlice, inBaseOffset + inBaseSize);
+                }
+                if (baseBlockCount > 0)
+                {
+                    // Skip all original base bundle blocks and emit the complete updated bundle blocks cleanly.
+                    dataStream.WriteUInt32(baseBlockCount | 0x40000000u, Endian.Big);
+                }
+
+                using BlockStream metaStream = new(reconstructedMeta, true);
+                bundleMeta = BinaryBundle.Modify(metaStream, inModInfo, m_modifiedEbx, m_modifiedRes, m_modifiedChunks,
+                    (entry, i, isAdded, isModified, isRemoved, originalSize) =>
                     {
-                        uint blockCount = (originalSize + (uint)ProfilesLibrary.MaxBufferSize - 1) /
-                                          (uint)ProfilesLibrary.MaxBufferSize;
-                        dataStream.WriteUInt32(blockCount, Endian.Big);
-                    }
-                    else
+                        if (isRemoved)
+                        {
+                            return;
+                        }
+                        if (isModified || isAdded)
+                        {
+                            WriteCompressedEntryBlocks(entry, dataStream);
+                        }
+                        else
+                        {
+                            using Block<byte> comp = GetEffectiveCompressedAsset(entry);
+                            uint blockCount = Cas.CountCompressedBlocks(comp.ToSpan(0, comp.Size));
+                            if (blockCount > 0)
+                            {
+                                dataStream.WriteUInt32(blockCount | 0x30000000u, Endian.Big);
+                                dataStream.Write(comp);
+                            }
+                        }
+                    }, out _);
+            }
+            else
+            {
+                long metaStart = inStream.Position;
+                bundleMeta = BinaryBundle.Modify(inStream, inModInfo, m_modifiedEbx, m_modifiedRes, m_modifiedChunks,
+                    (entry, i, isAdded, isModified, isRemoved, originalSize) =>
                     {
-                        uint blockCount = (originalSize & (uint)ProfilesLibrary.MaxBufferSize - 1) /
-                                          (uint)ProfilesLibrary.MaxBufferSize;
-                        dataStream.WriteUInt32(blockCount, Endian.Big);
-                        blockCount = ((uint)entry.OriginalSize + (uint)ProfilesLibrary.MaxBufferSize - 1) /
-                                          (uint)ProfilesLibrary.MaxBufferSize;
-                        dataStream.WriteUInt32(blockCount | 0x30000000, Endian.Big);
-
-                        // write data
-                        (Block<byte> Block, bool NeedsToDispose) data = m_getDataFun(entry.Sha1);
-
-                        if (entry is ChunkModEntry chunk && chunk.FirstMip > 0)
+                        uint origBlocks = originalSize == 0 ? 0u : (originalSize + maxBuf - 1) / maxBuf;
+                        if (isRemoved)
                         {
-                            data.Block.Shift((int)chunk.RangeStart);
+                            if (origBlocks > 0)
+                            {
+                                dataStream.WriteUInt32(origBlocks | 0x40000000u, Endian.Big);
+                            }
+                            return;
                         }
-
-                        dataStream.Write(data.Block);
-
-                        if (data.NeedsToDispose)
+                        if (!isModified && !isAdded)
                         {
-                            data.Block.Dispose();
+                            if (origBlocks > 0)
+                            {
+                                dataStream.WriteUInt32(origBlocks, Endian.Big);
+                            }
                         }
-                    }
-                });
-            baseBundleSize = (uint)inStream.Position - baseBundleSize - 4;
+                        else
+                        {
+                            if (!isAdded && origBlocks > 0)
+                            {
+                                dataStream.WriteUInt32(origBlocks | 0x40000000u, Endian.Big);
+                            }
+                            WriteCompressedEntryBlocks(entry, dataStream);
+                        }
+                    }, out _);
+                baseBundleSize = (uint)(inStream.Position - metaStart - 4);
+            }
         }
 
-        dataStream.Dispose();
-
-        // write patched bundle
-        inModifiedStream.WriteUInt32(1, Endian.Big);
-        inModifiedStream.WriteUInt32(0, Endian.Big);
-        inModifiedStream.WriteInt32(bundleMeta.Size + 8, Endian.Big); // size of patched bundleMeta and uint to skip base bundleMeta
-        inModifiedStream.WriteInt32(data.Size, Endian.Big); // size of data after the meta
-
-        inModifiedStream.WriteInt32(bundleMeta.Size - 4, Endian.Big); // size of the final patched bundleMeta without the storing stuff
-        inModifiedStream.WriteUInt32(baseBundleSize | 0x40000000u, Endian.Big); // skip baseBundle
-        inModifiedStream.WriteUInt32(bundleMeta.ToBlock<uint>()[0] | 0x80); // this is big endian, since the ptr is giving us the thing in le we write it in le
-        bundleMeta.Shift(4); // skip size
-        inModifiedStream.Write(bundleMeta);
+        WriteDeltaBundleEnvelope(inModifiedStream, baseBundleSize, bundleMeta, data);
         bundleMeta.Dispose();
-        inModifiedStream.Write(data);
         data.Dispose();
     }
 
@@ -896,7 +1190,7 @@ public partial class FrostyModExecutor
                 string sbPath = tocPath.Replace(".toc", ".sb");
                 if (File.Exists(sbPath))
                 {
-                    File.CreateSymbolicLink(modifiedToc.FullName.Replace(".toc", ".sb"), sbPath);
+                    Frosty.Sdk.Utils.Utils.LinkFileOrCopy(modifiedToc.FullName.Replace(".toc", ".sb"), sbPath);
                 }
             }
         }

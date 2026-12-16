@@ -19,10 +19,12 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
-        RootCommand rootCommand = new("CLI app to load and mod games made with the Frostbite Engine.")
+        RootCommand rootCommand = new("CLI app and AI automation/MCP host for modding Frostbite Engine games.")
         {
             key1Option, key2Option, key3Option
         };
+
+        AddAiGlobalOptions(rootCommand);
 
         AddLoadCommand(rootCommand);
 
@@ -31,6 +33,8 @@ internal static partial class Program
         AddUpdateModCommand(rootCommand);
 
         AddCreateModCommand(rootCommand);
+
+        AddAiCommands(rootCommand);
 
         rootCommand.SetHandler(InteractiveMode, key1Option, key2Option, key3Option);
 
@@ -215,29 +219,37 @@ internal static partial class Program
             return false;
         }
 
-        // generate sdk if needed
+        // generate sdk if needed (skip for unstripped EBX v2/v4 when no PID was given; offline mode works without dumping memory)
+        bool canUseOfflineEbx = ProfilesLibrary.EbxVersion < 6 && !ProfilesLibrary.HasStrippedTypeNames;
         if (!File.Exists(ProfilesLibrary.SdkPath))
         {
-            int pid = inPid ?? Prompt.Input<int>("Input pid of the currently running game");
-
-            TypeSdkGenerator typeSdkGenerator = new();
-
-            using Process process = Process.GetProcessById(pid);
-
-            if (!typeSdkGenerator.DumpTypes(process))
+            if (canUseOfflineEbx && inPid is null)
             {
-                return false;
+                FrostyLogger.Logger?.LogInfo($"No TypeSDK DLL found at {ProfilesLibrary.SdkPath}; continuing in lossless offline EBX v{ProfilesLibrary.EbxVersion} mode.");
             }
-
-            Logger.LogInfoInternal("The game is not needed anymore and can be closed.");
-            if (!typeSdkGenerator.CreateSdk(ProfilesLibrary.SdkPath))
+            else
             {
-                return false;
+                int pid = inPid ?? Prompt.Input<int>("Input pid of the currently running game");
+
+                TypeSdkGenerator typeSdkGenerator = new();
+
+                using Process process = Process.GetProcessById(pid);
+
+                if (!typeSdkGenerator.DumpTypes(process))
+                {
+                    return false;
+                }
+
+                Logger.LogInfoInternal("The game is not needed anymore and can be closed.");
+                if (!typeSdkGenerator.CreateSdk(ProfilesLibrary.SdkPath))
+                {
+                    return false;
+                }
             }
         }
 
-        // init type library, this loads the EbxTypeSdk used to properly parse ebx assets
-        if (!TypeLibrary.Initialize())
+        // init type library if SDK is present
+        if (File.Exists(ProfilesLibrary.SdkPath) && !TypeLibrary.Initialize())
         {
             return false;
         }

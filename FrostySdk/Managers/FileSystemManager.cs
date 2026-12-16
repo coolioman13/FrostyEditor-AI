@@ -21,6 +21,8 @@ public static class FileSystemManager
     public static uint Base { get; private set; }
     public static uint Head { get; private set; }
 
+    public static string InitFsName { get; private set; } = string.Empty;
+
     public static BundleFormat BundleFormat { get; private set; } = BundleFormat.Dynamic2018;
 
     public static GamePlatform GamePlatform { get; private set; } = GamePlatform.Invalid;
@@ -261,6 +263,18 @@ public static class FileSystemManager
         return s_reversePersistentIndexMapping[s_idMapping[info.Id]];
     }
 
+    public static bool TryGetSuperBundleInstallChunk(string sbIcName, [NotNullWhen(true)] out SuperBundleInstallChunk? sbIc)
+    {
+        return s_sbIcMapping.TryGetValue(Utils.Utils.HashString(sbIcName, true), out sbIc);
+    }
+
+    public static bool TryGetSuperBundleInstallChunk(int hash, [NotNullWhen(true)] out SuperBundleInstallChunk? sbIc)
+    {
+        return s_sbIcMapping.TryGetValue(hash, out sbIc);
+    }
+
+    public static IEnumerable<SuperBundleInstallChunk> EnumerateSuperBundleInstallChunks() => s_sbIcMapping.Values;
+
     public static SuperBundleInstallChunk GetSuperBundleInstallChunk(string sbIcName)
     {
         return s_sbIcMapping[Utils.Utils.HashString(sbIcName, true)];
@@ -283,9 +297,14 @@ public static class FileSystemManager
 
     public static bool HasFileInMemoryFs(string name) => s_memoryFs.ContainsKey(name);
     public static Block<byte> GetFileFromMemoryFs(string name) => s_memoryFs[name];
+    public static IEnumerable<string> EnumerateMemoryFsNames() => s_memoryFs.Keys;
 
     private static bool LoadInitFs(string name, bool loadBase = false)
     {
+        if (string.IsNullOrEmpty(InitFsName))
+        {
+            InitFsName = name;
+        }
         ParseGamePlatform(name.Remove(0, 7));
 
         if (loadBase || !FileSystemSource.Patch.TryResolvePath(name, out string? path))
@@ -535,7 +554,7 @@ public static class FileSystemManager
 
                         string casPath = fileObj.AsDict().AsString("path").Trim('/');
                         casPath = casPath.Replace("native_data", BasePath);
-                        casPath = casPath.Replace("native_data", BasePath);
+                        casPath = casPath.Replace("native_patch", Path.Combine(BasePath, "Update", "Patch", "Data"));
 
                         s_casFiles.Add(casId, casPath);
                     }

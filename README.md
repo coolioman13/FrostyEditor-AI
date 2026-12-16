@@ -1,78 +1,96 @@
 <img align="center" src="Resources/FrostyBannerChucky296.svg">
 
-<p align="center">
-  <a title="Discord Server" href="https://discord.gg/sB8ZUAT">
-    <img alt="Discord Server" src="https://img.shields.io/discord/333086156478480384?color=green&label=DISCORD&logo=discord&logoColor=white">
-  </a>
-  <a title="Total Downloads" href="https://github.com/CadeEvs/FrostyToolsuite/releases/latest">
-    <img alt="Total Downloads" src="https://img.shields.io/github/downloads/CadeEvs/FrostyToolsuite/latest/total?color=white&label=DOWNLOADS&logo=github">
-  </a>
-</p>
+# FrostyToolsuite — AI-Friendly Edition
 
-> [!WARNING]
-> This Project is in development and doesn't have a release yet.
-> 
-> **Use at your own risk.**
-> 
-> For a stable release use [FrostyToolsuite v1.0.6.3](https://github.com/CadeEvs/FrostyToolsuite/releases/latest).
+An AI-friendly version of **Frosty Editor** built on top of the official .NET 8 [FrostyToolsuite/FrostyToolsuite](https://github.com/FrostyToolsuite/FrostyToolsuite) rewrite (**GPL-3.0**).
 
-# About
-The FrostyToolsuite is a modding tool for games running on DICE's Frostbite game engine.
+> [!NOTE]
+> Upstream `FrostyToolsuite/FrostyToolsuite` is the .NET 8 v2 rewrite whose `FrostyEditor` GUI is still a stub and which writes `.fbmod` v6. This edition keeps the GPL-3.0 codebase clean (no code copied from the CC BY-NC-ND `CadeEvs/FrostyToolsuite` repo), fills in a working Avalonia GUI, adds **lossless offline EBX v2/v4 editing**, exposes **74 unified AI tools** (CLI, batch, MCP stdio, and a live GUI bridge), exports **both `.fbmod` v6 and v5 (Frosty Mod Manager 1.0.6.x)**, fixes non-CAS/delta bundle & InitFs patching, and includes strict **PvZ: Garden Warfare 2 (GW2)** AI modding rules.
 
-This is a rewrite of the FrostyToolsuite in .NET 8, which is in early development and has no functional UI yet.
+---
 
-The old repository can be found at https://github.com/CadeEvs/FrostyToolsuite.
+## Key Features
 
-The goal of this rewrite is to clean up the code base and make it crossplatform with the use of [Avalonia UI](https://github.com/AvaloniaUI/Avalonia) and the [MVVM Community Toolkit](https://aka.ms/mvvmtoolkit/docs) instead of WPF.
+- **Lossless Offline EBX v2/v4 Engine (`FrostySdk`):** Read, edit, create, duplicate, export (`.ebx.json` / `.dbx` / `.ebx`), and re-serialize unstripped EBX v2/v4 assets (including **PvZ: GW2**) without needing a TypeSDK DLL or dumping memory from a running game. Includes a merged `EbxSchemaCatalog`.
+- **Shared AI Core (`FrostyAiCore`):**
+  - Git-friendly mod projects (`project.json` + `.ebx.json` + raw `.res`/`.chunk`/`initfs` + declarative localized string overrides + undo/redo snapshots).
+  - Asset codecs: Frostbite 2014 132-byte `Texture` (PNG/DDS export & BCn/RGBA8 import with mipmaps), `UITextDatabase` localized string tables (exact GW2 hash `0xFFFFFFFF`, `* 33 + c`), `MeshSet` summary & bounding-box OBJ export, `AtlasTexture`, and `SoundWaveAsset` inspection.
+  - Cached forward/reverse EBX `ReferenceIndex` and `StringHashResolver`.
+  - `EbxEditorService` (atomic `ebx_patch` with 14 ops and binary round-trip validation, `ebx_duplicate` with GUID/ResRid/ChunkId rewiring, `ebx_create`, semantic `ebx_diff`, `ebx_validate`, `PropertyConnection`/`EventConnection`/`LinkConnection` helpers).
+  - `Gw2AssistantService` (`gw2_find_reusable_ui`, `gw2_inspect_character`, `gw2_inspect_weapon`, `gw2_inspect_mode`, `bundle_add_asset_with_deps`, `mesh_variation_add`, and automated `gw2_audit_mod`).
+  - `ModBuilderService` (`.fbmod` **v6**, **v5** for Frosty Mod Manager 1.0.6.x, or **both**; `mod_inspect`, `mod_unpack_to_project`, `mod_apply`).
+  - **74 unified tools** exposed via `AiToolDispatcher`, `McpStdioServer`, and loopback-only `LocalAiBridgeServer` (per-session random `X-Frosty-Token`).
+- **Upgraded `FrostyCli`:** Non-interactive `mcp`, `bridge`, `tools`, `tool`, `batch`, and shortcut subcommands (`info`, `search`, `ebx`, `res`, `chunk`, `texture`, `mesh`, `sound`, `strings`, `bundle`, `initfs`, `project`, `mod-inspect`, `mod-unpack`, `mod-apply`, `schema`, `gw2`, `hash`, `guid`), plus existing `load`, `mod`, `update-mod`, and `create-mod --format v6|v5|both`. Builds cleanly even without `git` on `PATH`.
+- **Upgraded `FrostyEditor` (Avalonia GUI):** Fixed layout overlap, offline EBX v2 loading (auto-detects local GW2 if no profile is saved), searchable/filterable Explorer (EBX/RES/Chunks/InitFs + Modified/Added), Changes tab, Strings search/edit tab, interactive Asset Editor (Properties, JSON, Connections, References & Bundles, Diff, Texture PNG preview + export/import, InitFs text editor), File/Tools/AI menus, CLI startup flags (`--game`, `--project`, `--ai-bridge`), and live auto-reload when an AI edits the workspace over the bridge.
+- **ModSupport Fixes (`FrostyModSupport`):** Non-CAS delta bundle modification, CAS & non-CAS bundle creation/removal, `initfs_*` (`FsFileModResource`) patching, legacy patch `layout.toc` updates, skipping empty `cas.cat` on non-CAS games, `.fbmod` v5 + v6 writing, and elevation-free Windows hardlink/junction/copy linking.
+- **GW2 AI Modding Rules & Verified Catalog:**
+  - [AGENTS.md](AGENTS.md) (plus [CLAUDE.md](CLAUDE.md) and [.github/copilot-instructions.md](.github/copilot-instructions.md))
+  - [docs/GW2_MODDING_RULES.md](docs/GW2_MODDING_RULES.md)
+  - [docs/GW2_ASSET_CATALOG.md](docs/GW2_ASSET_CATALOG.md)
+  - [docs/AI_TOOLS_REFERENCE.md](docs/AI_TOOLS_REFERENCE.md)
 
-## Structure
-The Toolsuite is split up into multiple projects.
+---
 
-### FrostyEditor
-A GUI application which is used to create mods.
+## Building from Source
 
-### FrostyModManager
-A GUI application which is used to select what mods to apply to the game.
+Requires the [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (or newer, e.g. .NET 9 SDK with .NET 8 targeting). `git` is optional.
 
-### FrostyCLI
-A CLI application which is used to create, update and apply mods. 
-See [Readme](FrostyCli/README.md).
+```powershell
+# Quick build (works without git on PATH)
+dotnet build FrostyToolsuite.sln --nologo
 
-### FrostySdk
-A library which is used to access data from the game.
-
-### FrostyModSupport
-A library which is used to create modified data which the game can read.
-
-### FrostyTypeSdkGenerator
-A source generator which is used to improve the type sdk which gets dumped from the games memory.
-
-# Getting Started
-
-## Release
-Download the latest release from [releases](https://github.com/FrostyToolsuite/FrostyToolsuite/releases/latest).
-
-## From source (For developer)
-Make sure you have [Git](https://git-scm.com/downloads) and the [.NET SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) installed and in your path.
-
-Then just clone and build the Editor using these commands.
+# Or use the helper script (build + unit tests)
+.\build.ps1
 ```
-git clone https://github.com/FrostyToolsuite/FrostyToolsuite.git
-cd FrostyToolsuite
-dotnet build
+
+Outputs:
+- CLI / MCP server: `FrostyCli\bin\Debug\net8.0\FrostyCli.exe`
+- GUI Editor: `FrostyEditor\bin\Debug\net8.0\FrostyEditor.exe`
+
+---
+
+## Quick Start
+
+### 1. Connect an AI via MCP (Recommended)
+Copy [mcp-config.example.json](mcp-config.example.json) into your MCP client (Antigravity, Claude Desktop, Claude Code, Cursor, VS Code) and point it at your built `FrostyCli.exe` and game executable (or install folder).
+
+```powershell
+# Or test CLI tools directly
+.\FrostyCli\bin\Debug\net8.0\FrostyCli.exe tools --names-only
+.\FrostyCli\bin\Debug\net8.0\FrostyCli.exe --game "C:\Program Files (x86)\Steam\steamapps\common\PVZGW2" info
 ```
-After that the executable for the editor can be found in `FrostyToolsuite/FrostyEditor/bin/Debug/net8.0`, for the ModManager in `FrostyToolsuite/FrostyModManager/bin/Debug/net8.0`.
 
-*This is just a example, you can use any way you want to clone this repo*
+### 2. Launch the GUI (with Optional Live AI Bridge)
+```powershell
+.\FrostyEditor\bin\Debug\net8.0\FrostyEditor.exe --game "C:\Program Files (x86)\Steam\steamapps\common\PVZGW2" --ai-bridge 17842
+```
+Or open `FrostyEditor.exe` directly and toggle **AI -> Start AI Bridge** (copy the URL and per-session token from **AI -> Copy Bridge URL & Token**).
 
-# Documentation
-Todo
+### 3. Build & Apply a Mod
+```powershell
+# Export both .fbmod v6 (Frosty 2.0) and .fbmod v5 (Frosty Mod Manager 1.0.6.x)
+FrostyCli.exe --game "C:\...\PVZGW2" --project ".\MyMod" project build ".\out\MyMod.fbmod" --format both
 
-# Plugins
-Todo
+# Apply to a separate ModData directory (never modifies base game files)
+FrostyCli.exe --game "C:\...\PVZGW2" --project ".\MyMod" mod-apply "C:\ModData\MyMod"
+```
 
-# Contributing
-If you want to contribute to Frosty you can just fork this branch and make a pull request with your changes.
-Before you do that please check the [CodingStandards.cs](https://github.com/FrostyToolsuite/FrostyToolsuite/blob/master/CodingStandards.cs) to check if your code follows those.
-In the [Projects tab](https://github.com/orgs/FrostyToolsuite/projects/1) you can see what needs to be done, ideas of what can be done and stuff that is currently getting worked on or is already done.
-If you decide to work on something it would be great if you could say that in the #developer channel on our [Discord server](https://discord.gg/sB8ZUAT). Make sure to read the #read-me channel after join it
+---
+
+## Example Mod: PlayableAI
+
+See [examples/PlayableAI/](examples/PlayableAI/README.md) for a complete, reproducible programmatic GW2 mod built with `FrostyAiCore` — adding **34 playable non-turret AI/boss/Gnome/special classes**, fixed jump physics, auto-paired variant models/costumes, a reworked Imitater, buffed weak horde AI, a scrollable character-select list, native rebindable keybinds, and temporary Unlock All (for solo play and private servers such as Cypress). It includes the C# generator (`BuildPlayableAi`), automated verifier/exporter (`VerifyPlayableAi`), and a full chronological write-up of the bugs encountered and fixed (no copyrighted game binaries included).
+
+---
+
+## Read-Only & Anti-Cheat Note
+
+- Base game archives are always opened **read-only**; `ModData` is emitted to a separate output directory.
+- This repository does **not** bypass, disable, patch, inject into, or dump memory from `EAAntiCheat` (EA Javelin) or any protected game process.
+- Use mods strictly for offline, solo, or private play.
+
+---
+
+## License
+
+Licensed under **GPL-3.0** — see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Based on [FrostyToolsuite/FrostyToolsuite](https://github.com/FrostyToolsuite/FrostyToolsuite).

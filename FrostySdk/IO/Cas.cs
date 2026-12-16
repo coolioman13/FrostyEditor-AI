@@ -10,6 +10,15 @@ using Frosty.Sdk.Utils;
 
 namespace Frosty.Sdk.IO;
 
+public readonly record struct CasValidationResult(
+    bool IsValid,
+    int BlockCount,
+    int UncompressedCount,
+    int CompressedCount,
+    int BadBlockCount,
+    long TotalDecompressedSize,
+    string? FirstError);
+
 public static class Cas
 {
     public static unsafe Block<byte> CompressData(Block<byte> inData, CompressionType inType, CompressionFlags inFlags)
@@ -60,10 +69,27 @@ public static class Cas
 
                 int compressedSize = compressor?.Compress(data, ref compBuffer, inFlags) ?? decompressedSize;
 
-                long packed = ((inFlags == CompressionFlags.ZStdUseDicts ? 1L : 0) << 56) | ((long)decompressedSize << 32) | ((byte)inType << 24) | (0x7 << 20) | compressedSize;
+                // Frostbite expects incompressible blocks (compressedSize >= decompressedSize or >= 64 KB cap)
+                // to be stored uncompressed with CompressionType.None; otherwise the engine's fixed CAS block
+                // scratch buffer overflows or rejects the block (causing 0xC0000005 or startup hang).
+                CompressionType blockType = inType;
+                CompressionFlags blockFlags = inFlags;
+                Block<byte> writeBuffer = compBuffer;
+                if (blockType != CompressionType.None && (compressedSize <= 0 || compressedSize >= decompressedSize || compressedSize >= ProfilesLibrary.MaxBufferSize))
+                {
+                    blockType = CompressionType.None;
+                    blockFlags = CompressionFlags.None;
+                    compressedSize = decompressedSize;
+                    writeBuffer = data;
+                }
+
+                long packed = ((blockFlags == CompressionFlags.ZStdUseDicts ? 1L : 0) << 56) | ((long)decompressedSize << 32) | ((long)(byte)blockType << 24) | (0x7L << 20) | (uint)compressedSize;
                 stream.WriteInt64(packed, Endian.Big);
-                stream.Write(compBuffer.ToSpan(0, compressedSize));
-                compBuffer.Dispose();
+                stream.Write(writeBuffer.ToSpan(0, compressedSize));
+                if (!ReferenceEquals(compBuffer, data))
+                {
+                    compBuffer.Dispose();
+                }
                 data.Dispose();
                 inData.Shift(decompressedSize);
             }
@@ -71,6 +97,161 @@ public static class Cas
         inData.ResetShift();
 
         return outData;
+    }
+
+    /// <summary>
+    /// Validates every CAS block header and size invariant in a compressed buffer.
+    /// Rejects malformed magic nibbles, truncated headers/payloads, mismatched uncompressed sizes,
+    /// and compressed blocks that failed to shrink below their decompressed size (or reached MaxBufferSize).
+    /// </summary>
+    public static CasValidationResult ValidateCompressedBlocks(ReadOnlySpan<byte> inCompressed, int inExpectedOriginalSize = -1, int inMaxBufferSize = 0)
+    {
+        int maxBlock = inMaxBufferSize > 0 ? inMaxBufferSize : ProfilesLibrary.MaxBufferSize;
+        int pos = 0;
+        int blockIdx = 0;
+        int uncompressedCount = 0;
+        int compressedCount = 0;
+        int badCount = 0;
+        long totalDecompressed = 0;
+        string? firstError = null;
+
+        while (pos < inCompressed.Length)
+        {
+            if (pos + 8 > inCompressed.Length)
+            {
+                firstError ??= $"Block [{blockIdx}] header truncated at byte {pos}/{inCompressed.Length}.";
+                badCount++;
+                break;
+            }
+            ulong packed = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(inCompressed.Slice(pos, 8));
+            pos += 8;
+
+            int decompressedSize = (int)((packed >> 32) & 0x00FFFFFF);
+            CompressionType compressionType = (CompressionType)((packed >> 24) & 0xFF);
+            int magicNibble = (int)((packed >> 20) & 0xF);
+            int rawBufferSize = (int)(packed & 0x000FFFFF);
+            bool isNone = (compressionType & ~CompressionType.Obfuscated) == CompressionType.None;
+            int payloadSize = isNone ? decompressedSize : rawBufferSize;
+
+            if (magicNibble != 7)
+            {
+                firstError ??= $"Block [{blockIdx}] has invalid magic nibble {magicNibble} (expected 7).";
+                badCount++;
+                break;
+            }
+            if (decompressedSize <= 0 || (maxBlock > 0 && decompressedSize > maxBlock))
+            {
+                firstError ??= $"Block [{blockIdx}] has invalid decompressedSize {decompressedSize} (max {maxBlock}).";
+                badCount++;
+                break;
+            }
+            if (isNone)
+            {
+                if (rawBufferSize != decompressedSize)
+                {
+                    firstError ??= $"Block [{blockIdx}] is CompressionType.None but raw bufferSize {rawBufferSize} != decompressedSize {decompressedSize}.";
+                    badCount++;
+                }
+                uncompressedCount++;
+            }
+            else
+            {
+                if (rawBufferSize <= 0 || rawBufferSize >= decompressedSize || (maxBlock > 0 && rawBufferSize >= maxBlock))
+                {
+                    firstError ??= $"Block [{blockIdx}] ({compressionType}) did not shrink (compressedSize={rawBufferSize}, decompressedSize={decompressedSize}, max={maxBlock}); must be stored as CompressionType.None.";
+                    badCount++;
+                }
+                compressedCount++;
+            }
+            if (pos + payloadSize > inCompressed.Length)
+            {
+                firstError ??= $"Block [{blockIdx}] payload truncated at byte {pos} (need {payloadSize}, have {inCompressed.Length - pos}).";
+                badCount++;
+                break;
+            }
+
+            pos += payloadSize;
+            totalDecompressed += decompressedSize;
+            blockIdx++;
+        }
+
+        if (firstError is null && pos != inCompressed.Length)
+        {
+            firstError = $"Trailing bytes after CAS blocks ({inCompressed.Length - pos} byte(s)).";
+            badCount++;
+        }
+        if (firstError is null && inExpectedOriginalSize >= 0 && totalDecompressed != inExpectedOriginalSize)
+        {
+            firstError = $"Decompressed size sum {totalDecompressed} != expected {inExpectedOriginalSize}.";
+            badCount++;
+        }
+
+        return new CasValidationResult(badCount == 0 && firstError is null, blockIdx, uncompressedCount, compressedCount, badCount, totalDecompressed, firstError);
+    }
+
+    /// <summary>
+    /// Counts the number of CAS blocks in a contiguous compressed buffer.
+    /// </summary>
+    public static uint CountCompressedBlocks(ReadOnlySpan<byte> inCompressed)
+    {
+        uint count = 0;
+        int pos = 0;
+        while (pos + 8 <= inCompressed.Length)
+        {
+            ulong packed = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(inCompressed.Slice(pos, 8));
+            pos += 8;
+            if (packed == 0)
+            {
+                break;
+            }
+            int decompressedSize = (int)((packed >> 32) & 0x00FFFFFF);
+            CompressionType compressionType = (CompressionType)(packed >> 24);
+            int bufferSize = (int)(packed & 0x000FFFFF);
+            if ((compressionType & ~CompressionType.Obfuscated) == CompressionType.None)
+            {
+                bufferSize = decompressedSize;
+            }
+            pos += bufferSize;
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Computes the compressed byte offset where the block containing <paramref name="inLogicalOffset"/> begins.
+    /// </summary>
+    public static uint ComputeRangeStart(ReadOnlySpan<byte> inCompressed, uint inLogicalOffset)
+    {
+        if (inLogicalOffset == 0)
+        {
+            return 0;
+        }
+        uint uncomp = 0;
+        int pos = 0;
+        while (pos + 8 <= inCompressed.Length)
+        {
+            int blockStart = pos;
+            ulong packed = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(inCompressed.Slice(pos, 8));
+            pos += 8;
+            if (packed == 0)
+            {
+                break;
+            }
+            int decompressedSize = (int)((packed >> 32) & 0x00FFFFFF);
+            CompressionType compressionType = (CompressionType)(packed >> 24);
+            int bufferSize = (int)(packed & 0x000FFFFF);
+            if ((compressionType & ~CompressionType.Obfuscated) == CompressionType.None)
+            {
+                bufferSize = decompressedSize;
+            }
+            if (uncomp + (uint)decompressedSize > inLogicalOffset)
+            {
+                return (uint)blockStart;
+            }
+            uncomp += (uint)decompressedSize;
+            pos += bufferSize;
+        }
+        return 0;
     }
 
     public static Block<byte> DecompressData(DataStream inStream, int inOriginalSize)

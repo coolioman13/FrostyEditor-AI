@@ -7,6 +7,7 @@
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
         <PublishSingleFile>true</PublishSingleFile>
+        <LangVersion>latest</LangVersion>
     </PropertyGroup>
 
     <ItemGroup>
@@ -30,6 +31,8 @@
 
 
     <ItemGroup>
+      <ProjectReference Include="..\FrostyAiCore\FrostyAiCore.csproj" />
+      <ProjectReference Include="..\FrostyModSupport\FrostyModSupport.csproj" />
       <ProjectReference Include="..\FrostySdk\FrostySdk.csproj" />
     </ItemGroup>
 

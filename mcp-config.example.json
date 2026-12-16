@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "frosty-ai-editor": {
+      "command": "C:\\path\\to\\FrostyEditor-AI\\FrostyCli\\bin\\Debug\\net8.0\\FrostyCli.exe",
+      "args": [
+        "mcp",
+        "--game",
+        "C:\\Program Files (x86)\\Steam\\steamapps\\common\\PVZGW2\\GW2.Main_Win64_Retail.exe"
+      ],
+      "env": {}
+    }
+  }
+}

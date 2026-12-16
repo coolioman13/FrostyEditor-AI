@@ -12,6 +12,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+      <ProjectReference Include="..\FrostyAiCore\FrostyAiCore.csproj" />
       <ProjectReference Include="..\FrostyModSupport\FrostyModSupport.csproj" />
       <ProjectReference Include="..\FrostySdk\FrostySdk.csproj" />
     </ItemGroup>
@@ -19,6 +20,18 @@
     <ItemGroup>
       <None Update="Profiles\*.json" CopyToOutputDirectory="PreserveNewest" />
       <None Update="Sdk\Strings\*.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <MSBuildGitHashValidate>false</MSBuildGitHashValidate>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <AssemblyMetadataCommand Update="GitHash">
+        <OmitOnError>True</OmitOnError>
+        <ValidateRegex></ValidateRegex>
+        <ValidateLevel>Warn</ValidateLevel>
+      </AssemblyMetadataCommand>
     </ItemGroup>
 
     <ItemGroup>

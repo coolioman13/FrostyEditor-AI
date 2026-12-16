@@ -2,12 +2,12 @@
 
 namespace Frosty.Sdk.IO.LegacyEbx;
 
-internal class EbxTypeResolver
+public class EbxTypeResolver
 {
     private readonly IList<EbxTypeDescriptor> m_typeDescriptors;
     private readonly IList<EbxFieldDescriptor> m_fieldDescriptors;
 
-    internal EbxTypeResolver(IList<EbxTypeDescriptor> inTypeDescriptors, IList<EbxFieldDescriptor> inFieldDescriptors)
+    public EbxTypeResolver(IList<EbxTypeDescriptor> inTypeDescriptors, IList<EbxFieldDescriptor> inFieldDescriptors)
     {
         EbxSharedTypeDescriptors.Initialize();
         m_typeDescriptors = inTypeDescriptors;

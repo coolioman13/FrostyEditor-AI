@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using Frosty.ModSupport.Interfaces;
 using Frosty.ModSupport.ModEntries;
 using Frosty.ModSupport.ModInfos;
@@ -20,18 +21,35 @@ public static class BinaryBundle
 {
     public static Block<byte> Modify(BlockStream inStream, BundleModInfo inModInfo,
         Dictionary<string, EbxModEntry> inModifiedEbx, Dictionary<string, ResModEntry> inModifiedRes,
-        Dictionary<Guid, ChunkModEntry> inModifiedChunks, Action<IModEntry, int, bool, bool, uint> modify)
+        Dictionary<Guid, ChunkModEntry> inModifiedChunks,
+        Action<IModEntry, int, bool, bool, uint> onEntry)
     {
-        // we use big endian for default
+        return Modify(inStream, inModInfo, inModifiedEbx, inModifiedRes, inModifiedChunks,
+            (entry, idx, isAdded, isModified, isRemoved, origSize) =>
+            {
+                if (!isRemoved)
+                {
+                    onEntry(entry, idx, isAdded, isModified, origSize);
+                }
+            }, out _);
+    }
+
+    /// <summary>
+    /// Modifies an existing BinaryBundle metadata header, invoking <paramref name="onEntry"/> for every original and added entry
+    /// with parameters: (entry, newIndex, isAdded, isModified, isRemoved, originalUncompressedSize).
+    /// </summary>
+    public static Block<byte> Modify(BlockStream inStream, BundleModInfo inModInfo,
+        Dictionary<string, EbxModEntry> inModifiedEbx, Dictionary<string, ResModEntry> inModifiedRes,
+        Dictionary<Guid, ChunkModEntry> inModifiedChunks,
+        Action<IModEntry, int, bool, bool, bool, uint> onEntry,
+        out Endian outEndian)
+    {
         Endian endian = Endian.Big;
 
         uint size = inStream.ReadUInt32(Endian.Big);
-
         long startPos = inStream.Position;
 
         Sdk.IO.BinaryBundle.Magic magic = (Sdk.IO.BinaryBundle.Magic)(inStream.ReadUInt32(endian) ^ Sdk.IO.BinaryBundle.GetSalt());
-
-        // check what endian its written in
         if (!Sdk.IO.BinaryBundle.IsValidMagic(magic))
         {
             endian = Endian.Little;
@@ -40,9 +58,10 @@ public static class BinaryBundle
 
             if (!Sdk.IO.BinaryBundle.IsValidMagic(magic))
             {
-                throw new InvalidDataException("magic");
+                throw new InvalidDataException("Invalid BinaryBundle magic.");
             }
         }
+        outEndian = endian;
 
         bool containsSha1 = magic == Sdk.IO.BinaryBundle.Magic.Standard;
 
@@ -54,7 +73,6 @@ public static class BinaryBundle
         long metaOffset = inStream.ReadUInt32(endian) + startPos;
         uint metaSize = inStream.ReadUInt32(endian);
 
-        // decrypt the data
         if (magic == Sdk.IO.BinaryBundle.Magic.Encrypted)
         {
             if (!KeyManager.HasKey("BundleEncryptionKey"))
@@ -65,31 +83,32 @@ public static class BinaryBundle
             inStream.Decrypt(KeyManager.GetKey("BundleEncryptionKey"), (int)(size - 0x20), PaddingMode.None);
         }
 
-        EbxModEntry[] ebx = new EbxModEntry[ebxCount + inModInfo.Added.Ebx.Count];
-        ResModEntry[] res = new ResModEntry[resCount + inModInfo.Added.Res.Count];
-        ChunkModEntry[] chunks = new ChunkModEntry[chunkCount + inModInfo.Added.Chunks.Count];
-
-        uint offset = 0;
-        Dictionary<string, uint> strings = new(ebx.Length + res.Length);
-
-        // read sha1s
-        Sha1[] sha1 = new Sha1[totalCount + inModInfo.Added.Ebx.Count + inModInfo.Added.Res.Count + inModInfo.Added.Chunks.Count];
-        int b = 0;
+        Sha1[] origSha1 = new Sha1[totalCount];
         for (int i = 0; i < totalCount; i++)
         {
-            if (i == ebxCount)
-            {
-                b += inModInfo.Added.Ebx.Count;
-            }
-            else if (i == ebxCount + resCount)
-            {
-                b += inModInfo.Added.Res.Count;
-            }
-            sha1[i + b] = containsSha1 ? inStream.ReadSha1() : Sha1.Zero;
+            origSha1[i] = containsSha1 ? inStream.ReadSha1() : Sha1.Zero;
         }
 
-        int j = 0;
-        for (int i = 0; i < ebxCount; i++, j++)
+        List<EbxModEntry> ebx = new(ebxCount + inModInfo.Added.Ebx.Count);
+        List<ResModEntry> res = new(resCount + inModInfo.Added.Res.Count);
+        List<ChunkModEntry> chunks = new(chunkCount + inModInfo.Added.Chunks.Count);
+        List<Sha1> sha1 = new((int)totalCount + inModInfo.Added.Ebx.Count + inModInfo.Added.Res.Count + inModInfo.Added.Chunks.Count);
+
+        uint strOffset = 0;
+        Dictionary<string, uint> strings = new(ebxCount + resCount + inModInfo.Added.Ebx.Count + inModInfo.Added.Res.Count);
+        void AddString(string s)
+        {
+            if (strings.TryAdd(s, strOffset))
+            {
+                strOffset += (uint)Encoding.UTF8.GetByteCount(s) + 1;
+            }
+        }
+
+        int origIdx = 0;
+        int newIdx = 0;
+        HashSet<string> seenEbx = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < ebxCount; i++, origIdx++)
         {
             uint nameOffset = inStream.ReadUInt32(endian);
             uint originalSize = inStream.ReadUInt32(endian);
@@ -97,45 +116,53 @@ public static class BinaryBundle
             long currentPos = inStream.Position;
             inStream.Position = stringsOffset + nameOffset;
             string name = inStream.ReadNullTerminatedString();
+            inStream.Position = currentPos;
 
-            if (inModInfo.Modified.Ebx.Contains(name))
+            seenEbx.Add(name);
+            string key = name.ToLowerInvariant();
+
+            if (inModInfo.Removed.Ebx.Contains(name) || inModInfo.Removed.Ebx.Contains(key))
             {
-                EbxModEntry modEntry = inModifiedEbx[name];
-                ebx[i] = modEntry;
-                sha1[i] = modEntry.Sha1;
-                modify(modEntry, j, false, true, originalSize);
+                onEntry(new EbxModEntry(name, origSha1[origIdx], originalSize), -1, false, false, true, originalSize);
+                continue;
+            }
+
+            if ((inModInfo.Modified.Ebx.Contains(name) || inModInfo.Modified.Ebx.Contains(key)) &&
+                (inModifiedEbx.TryGetValue(name, out EbxModEntry? modEntry) || inModifiedEbx.TryGetValue(key, out modEntry)))
+            {
+                ebx.Add(modEntry);
+                sha1.Add(modEntry.Sha1);
+                onEntry(modEntry, newIdx++, false, true, false, originalSize);
             }
             else
             {
-                ebx[i] = new EbxModEntry(name, sha1[j], originalSize);
-                modify(ebx[i], j, false, false, originalSize);
+                EbxModEntry origEntry = new(name, origSha1[origIdx], originalSize);
+                ebx.Add(origEntry);
+                sha1.Add(origSha1[origIdx]);
+                onEntry(origEntry, newIdx++, false, false, false, originalSize);
             }
 
-            inStream.Position = currentPos;
-
-            if (strings.TryAdd(name, offset))
-            {
-                offset += (uint)name.Length + 1;
-            }
+            AddString(name);
         }
 
-        int k = ebxCount;
         foreach (string name in inModInfo.Added.Ebx)
         {
-            EbxModEntry modEntry = inModifiedEbx[name];
-            ebx[k++] = modEntry;
-            modify(modEntry, j , true, true, 0);
-            sha1[j++] = modEntry.Sha1;
-            if (strings.TryAdd(name, offset))
+            if (seenEbx.Contains(name) || !inModifiedEbx.TryGetValue(name, out EbxModEntry? modEntry))
             {
-                offset += (uint)name.Length + 1;
+                continue;
             }
+            ebx.Add(modEntry);
+            sha1.Add(modEntry.Sha1);
+            onEntry(modEntry, newIdx++, true, true, false, 0);
+            AddString(modEntry.Name);
         }
 
-        long resTypeOffset = inStream.Position + resCount * 2 * sizeof(uint);
-        long resMetaOffset = inStream.Position + resCount * 2 * sizeof(uint) + resCount * sizeof(uint);
-        long resRidOffset = inStream.Position + resCount * 2 * sizeof(uint) + resCount * sizeof(uint) + resCount * 0x10;
-        for (int i = 0; i < resCount; i++, j++)
+        long resTypeOffset = inStream.Position + resCount * 2L * sizeof(uint);
+        long resMetaOffset = resTypeOffset + resCount * (long)sizeof(uint);
+        long resRidOffset = resMetaOffset + resCount * 0x10L;
+        HashSet<string> seenRes = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < resCount; i++, origIdx++)
         {
             uint nameOffset = inStream.ReadUInt32(endian);
             uint originalSize = inStream.ReadUInt32(endian);
@@ -144,77 +171,92 @@ public static class BinaryBundle
             inStream.Position = stringsOffset + nameOffset;
             string name = inStream.ReadNullTerminatedString();
 
-            inStream.Position = resTypeOffset + i * sizeof(uint);
+            inStream.Position = resTypeOffset + i * (long)sizeof(uint);
             uint resType = inStream.ReadUInt32(endian);
 
-            inStream.Position = resMetaOffset + i * 0x10;
+            inStream.Position = resMetaOffset + i * 0x10L;
             byte[] resMeta = inStream.ReadBytes(0x10);
 
-            inStream.Position = resRidOffset + i * sizeof(ulong);
+            inStream.Position = resRidOffset + i * (long)sizeof(ulong);
             ulong resRid = inStream.ReadUInt64(endian);
+            inStream.Position = currentPos;
 
-            if (inModInfo.Modified.Res.Contains(name))
+            seenRes.Add(name);
+            string key = name.ToLowerInvariant();
+
+            if (inModInfo.Removed.Res.Contains(name) || inModInfo.Removed.Res.Contains(key))
             {
-                ResModEntry modEntry = inModifiedRes[name];
-                res[i] = modEntry;
-                sha1[i] = modEntry.Sha1;
-                modify(modEntry, j, false, true, originalSize);
+                onEntry(new ResModEntry(name, origSha1[origIdx], originalSize, resRid, resType, resMeta), -1, false, false, true, originalSize);
+                continue;
+            }
+
+            if ((inModInfo.Modified.Res.Contains(name) || inModInfo.Modified.Res.Contains(key)) &&
+                (inModifiedRes.TryGetValue(name, out ResModEntry? modEntry) || inModifiedRes.TryGetValue(key, out modEntry)))
+            {
+                res.Add(modEntry);
+                sha1.Add(modEntry.Sha1);
+                onEntry(modEntry, newIdx++, false, true, false, originalSize);
             }
             else
             {
-                res[i] = new ResModEntry(name, sha1[j], originalSize, resRid, resType, resMeta);
-                modify(res[i], j, false, false, originalSize);
+                ResModEntry origEntry = new(name, origSha1[origIdx], originalSize, resRid, resType, resMeta);
+                res.Add(origEntry);
+                sha1.Add(origSha1[origIdx]);
+                onEntry(origEntry, newIdx++, false, false, false, originalSize);
             }
 
-            inStream.Position = currentPos;
-
-            if (strings.TryAdd(name, offset))
-            {
-                offset += (uint)name.Length + 1;
-            }
+            AddString(name);
         }
 
-        k = resCount;
         foreach (string name in inModInfo.Added.Res)
         {
-            ResModEntry modEntry = inModifiedRes[name];
-            res[k++] = modEntry;
-            modify(modEntry, j , true, true, 0);
-            sha1[j++] = modEntry.Sha1;
-
-            if (strings.TryAdd(name, offset))
+            if (seenRes.Contains(name) || !inModifiedRes.TryGetValue(name, out ResModEntry? modEntry))
             {
-                offset += (uint)name.Length + 1;
+                continue;
             }
+            res.Add(modEntry);
+            sha1.Add(modEntry.Sha1);
+            onEntry(modEntry, newIdx++, true, true, false, 0);
+            AddString(modEntry.Name);
         }
 
         DbObjectList? chunkMeta = null;
         if (metaSize > 0)
         {
             inStream.Position = metaOffset;
-            chunkMeta = DbObject.Deserialize(inStream)!.AsList();
+            chunkMeta = DbObject.Deserialize(inStream)?.AsList();
         }
 
-        inStream.Position = resRidOffset + resCount * sizeof(ulong);
-        for (int i = 0; i < chunkCount; i++, j++)
+        inStream.Position = resRidOffset + resCount * (long)sizeof(ulong);
+        HashSet<Guid> seenChunks = new();
+
+        for (int i = 0; i < chunkCount; i++, origIdx++)
         {
             Guid id = inStream.ReadGuid(endian);
             uint logicalOffset = inStream.ReadUInt32(endian);
             uint logicalSize = inStream.ReadUInt32(endian);
+            uint origBundledSize = (logicalOffset & (uint)(ProfilesLibrary.MaxBufferSize - 1)) + logicalSize;
 
-            if (inModInfo.Modified.Chunks.Contains(id))
+            seenChunks.Add(id);
+
+            if (inModInfo.Removed.Chunks.Contains(id))
             {
-                ChunkModEntry modEntry = inModifiedChunks[id];
-                chunks[i] = modEntry;
-                sha1[i] = modEntry.Sha1;
-                modify(modEntry, j, false, true, (logicalOffset & 0xFFFF) | logicalSize);
+                onEntry(new ChunkModEntry(id, origSha1[origIdx], logicalOffset, logicalSize), -1, false, false, true, origBundledSize);
+                continue;
+            }
 
-                if (modEntry.FirstMip != -1)
+            if (inModInfo.Modified.Chunks.Contains(id) && inModifiedChunks.TryGetValue(id, out ChunkModEntry? modEntry))
+            {
+                chunks.Add(modEntry);
+                sha1.Add(modEntry.Sha1);
+                onEntry(modEntry, newIdx++, false, true, false, origBundledSize);
+
+                if (modEntry.FirstMip != -1 && modEntry.H32 != 0)
                 {
                     DbObjectDict? meta = chunkMeta?.FirstOrDefault(m => m.AsDict().AsInt("h32") == modEntry.H32)?.AsDict();
                     if (meta is null)
                     {
-                        meta = DbObject.CreateDict( 2);
+                        meta = DbObject.CreateDict(2);
                         meta.Set("h32", modEntry.H32);
                         meta.Set("meta", DbObject.CreateDict("meta", 1));
                         chunkMeta ??= DbObject.CreateList(1);
@@ -225,105 +267,177 @@ public static class BinaryBundle
             }
             else
             {
-                chunks[i] = new ChunkModEntry(id, sha1[j], logicalOffset, logicalSize);
-                modify(chunks[i], j, false, false, (logicalOffset & 0xFFFF) | logicalSize);
+                ChunkModEntry origEntry = new(id, origSha1[origIdx], logicalOffset, logicalSize);
+                chunks.Add(origEntry);
+                sha1.Add(origSha1[origIdx]);
+                onEntry(origEntry, newIdx++, false, false, false, origBundledSize);
             }
         }
 
-        k = chunkCount;
         foreach (Guid id in inModInfo.Added.Chunks)
         {
-            ChunkModEntry modEntry = inModifiedChunks[id];
-            chunks[k++] = modEntry;
-            modify(modEntry, j , true, true, 0);
-            sha1[j++] = modEntry.Sha1;
+            if (seenChunks.Contains(id) || !inModifiedChunks.TryGetValue(id, out ChunkModEntry? modEntry))
+            {
+                continue;
+            }
+            chunks.Add(modEntry);
+            sha1.Add(modEntry.Sha1);
+            onEntry(modEntry, newIdx++, true, true, false, 0);
 
+            chunkMeta ??= DbObject.CreateList(1);
             DbObjectDict meta = DbObject.CreateDict(2);
             meta.Set("h32", modEntry.H32);
+            DbObjectDict inner = DbObject.CreateDict("meta", 1);
             if (modEntry.FirstMip != -1)
             {
-                DbObjectDict firstMip = DbObject.CreateDict("meta", 1);
-                firstMip.Set("firstMip", modEntry.FirstMip);
-                meta.Set("meta", firstMip);
+                inner.Set("firstMip", modEntry.FirstMip);
             }
-            chunkMeta!.Add(meta);
+            meta.Set("meta", inner);
+            chunkMeta.Add(meta);
         }
 
         inStream.Position = startPos + size;
 
-        // write new bundle
-        stringsOffset = 32 + (containsSha1 ? sha1.Length * 20 : 0) + ebx.Length * 8 + res.Length * 36 +
-                        chunks.Length * 24;
-        Block<byte> retVal = new((int)(stringsOffset + offset));
+        return WriteMetaBlock(endian, magic, containsSha1, sha1, ebx, res, chunks, chunkMeta, strings);
+    }
+
+    public static Block<byte> Create(Endian inEndian, IEnumerable<string> inEbx, IEnumerable<string> inRes,
+        IEnumerable<Guid> inChunks, Dictionary<string, EbxModEntry> inModifiedEbx,
+        Dictionary<string, ResModEntry> inModifiedRes, Dictionary<Guid, ChunkModEntry> inModifiedChunks)
+    {
+        Sdk.IO.BinaryBundle.Magic magic = Sdk.IO.BinaryBundle.GetMagic();
+        bool containsSha1 = magic == Sdk.IO.BinaryBundle.Magic.Standard;
+
+        Dictionary<string, uint> strings = new();
+        List<Sha1> sha1 = new();
+        List<EbxModEntry> ebx = new();
+        List<ResModEntry> res = new();
+        List<ChunkModEntry> chunks = new();
+        uint strOffset = 0;
+
+        void AddString(string s)
+        {
+            if (strings.TryAdd(s, strOffset))
+            {
+                strOffset += (uint)Encoding.UTF8.GetByteCount(s) + 1;
+            }
+        }
+
+        foreach (string name in inEbx)
+        {
+            EbxModEntry entry = inModifiedEbx[name];
+            sha1.Add(entry.Sha1);
+            ebx.Add(entry);
+            AddString(entry.Name);
+        }
+
+        foreach (string name in inRes)
+        {
+            ResModEntry entry = inModifiedRes[name];
+            sha1.Add(entry.Sha1);
+            res.Add(entry);
+            AddString(entry.Name);
+        }
+
+        DbObjectList? chunkMeta = null;
+        foreach (Guid id in inChunks)
+        {
+            ChunkModEntry entry = inModifiedChunks[id];
+            sha1.Add(entry.Sha1);
+            chunks.Add(entry);
+
+            chunkMeta ??= DbObject.CreateList(1);
+            DbObjectDict meta = DbObject.CreateDict(2);
+            meta.Set("h32", entry.H32);
+            DbObjectDict inner = DbObject.CreateDict("meta", 1);
+            if (entry.FirstMip != -1)
+            {
+                inner.Set("firstMip", entry.FirstMip);
+            }
+            meta.Set("meta", inner);
+            chunkMeta.Add(meta);
+        }
+
+        return WriteMetaBlock(inEndian, magic, containsSha1, sha1, ebx, res, chunks, chunkMeta, strings);
+    }
+
+    private static Block<byte> WriteMetaBlock(Endian inEndian, Sdk.IO.BinaryBundle.Magic inMagic, bool inContainsSha1,
+        List<Sha1> inSha1, List<EbxModEntry> inEbx, List<ResModEntry> inRes, List<ChunkModEntry> inChunks,
+        DbObjectList? inChunkMeta, Dictionary<string, uint> inStrings)
+    {
+        Block<byte> retVal = new(0);
         using (BlockStream stream = new(retVal, true))
         {
             stream.WriteUInt32(0xDEADBEEF, Endian.Big);
+            stream.WriteUInt32((uint)inMagic ^ Sdk.IO.BinaryBundle.GetSalt(), inEndian);
 
-            stream.WriteUInt32((uint)magic ^ Sdk.IO.BinaryBundle.GetSalt(), endian);
+            stream.WriteInt32(inSha1.Count, inEndian);
+            stream.WriteInt32(inEbx.Count, inEndian);
+            stream.WriteInt32(inRes.Count, inEndian);
+            stream.WriteInt32(inChunks.Count, inEndian);
 
-            stream.WriteInt32(sha1.Length, endian);
-            stream.WriteInt32(ebx.Length, endian);
-            stream.WriteInt32(res.Length, endian);
-            stream.WriteInt32(chunks.Length, endian);
+            stream.WriteUInt32(0xDEADBEEF, inEndian);
+            stream.WriteUInt32(0xDEADBEEF, inEndian);
+            stream.WriteUInt32(0xDEADBEEF, inEndian);
 
-            stream.WriteUInt32(0xDEADBEEF, endian);
-            stream.WriteUInt32(0xDEADBEEF, endian);
-            stream.WriteUInt32(0xDEADBEEF, endian);
-
-            foreach (Sha1 value in sha1)
+            if (inContainsSha1)
             {
-                stream.WriteSha1(value);
+                foreach (Sha1 value in inSha1)
+                {
+                    stream.WriteSha1(value);
+                }
             }
 
-            foreach (EbxModEntry entry in ebx)
+            foreach (EbxModEntry entry in inEbx)
             {
-                stream.WriteUInt32(strings[entry.Name], endian);
-                stream.WriteUInt32((uint)entry.OriginalSize, endian);
+                stream.WriteUInt32(inStrings[entry.Name], inEndian);
+                stream.WriteUInt32((uint)entry.OriginalSize, inEndian);
             }
 
-            resTypeOffset = stream.Position + res.Length * 2 * sizeof(uint);
-            resMetaOffset = stream.Position + res.Length * 2 * sizeof(uint) + res.Length * sizeof(uint);
-            resRidOffset = stream.Position + res.Length * 2 * sizeof(uint) + res.Length * sizeof(uint) + res.Length * 0x10;
-            for (int i = 0; i < res.Length; i++)
+            long resTypeOffset = stream.Position + inRes.Count * 2L * sizeof(uint);
+            long resMetaOffset = resTypeOffset + inRes.Count * (long)sizeof(uint);
+            long resRidOffset = resMetaOffset + inRes.Count * 0x10L;
+            for (int i = 0; i < inRes.Count; i++)
             {
-                ResModEntry entry = res[i];
-                stream.WriteUInt32(strings[entry.Name], endian);
-                stream.WriteUInt32((uint)entry.OriginalSize, endian);
+                ResModEntry entry = inRes[i];
+                stream.WriteUInt32(inStrings[entry.Name], inEndian);
+                stream.WriteUInt32((uint)entry.OriginalSize, inEndian);
 
                 long currentPos = stream.Position;
-                stream.Position = resTypeOffset + i * sizeof(uint);
-                stream.WriteUInt32(entry.ResType, endian);
+                stream.Position = resTypeOffset + i * (long)sizeof(uint);
+                stream.WriteUInt32(entry.ResType, inEndian);
 
-                stream.Position = resMetaOffset + i * 0x10;
-                stream.Write(entry.ResMeta);
+                stream.Position = resMetaOffset + i * 0x10L;
+                byte[] meta = entry.ResMeta.Length == 0x10 ? entry.ResMeta : new byte[0x10];
+                stream.Write(meta);
 
-                stream.Position = resRidOffset + i * sizeof(ulong);
-                stream.WriteUInt64(entry.ResRid, endian);
+                stream.Position = resRidOffset + i * (long)sizeof(ulong);
+                stream.WriteUInt64(entry.ResRid, inEndian);
                 stream.Position = currentPos;
             }
 
-            stream.Position = resRidOffset + res.Length * sizeof(ulong);
+            stream.Position = resRidOffset + inRes.Count * (long)sizeof(ulong);
 
-            foreach (ChunkModEntry entry in chunks)
+            foreach (ChunkModEntry entry in inChunks)
             {
-                stream.WriteGuid(entry.Id, endian);
-                stream.WriteUInt32(entry.LogicalOffset, endian);
-                stream.WriteUInt32(entry.LogicalSize, endian);
+                stream.WriteGuid(entry.Id, inEndian);
+                stream.WriteUInt32(entry.LogicalOffset, inEndian);
+                stream.WriteUInt32(entry.LogicalSize, inEndian);
             }
 
             uint chunkMetaOffset = (uint)stream.Position - 4;
-            if (chunkMeta is not null)
+            if (inChunkMeta is not null && inChunkMeta.Count > 0)
             {
-                DbObject.Serialize(stream, chunkMeta);
+                DbObject.Serialize(stream, inChunkMeta);
             }
             uint chunkMetaSize = (uint)(stream.Position - 4 - chunkMetaOffset);
 
-            foreach (KeyValuePair<string,uint> pair in strings)
+            foreach (KeyValuePair<string, uint> pair in inStrings)
             {
                 stream.WriteNullTerminatedString(pair.Key);
             }
 
-            while (((stream.Position - 0x24) & 15) != 0)
+            while ((stream.Position & 15) != 0)
             {
                 stream.WriteByte(0);
             }
@@ -332,9 +446,9 @@ public static class BinaryBundle
             stream.WriteUInt32((uint)stream.Length - 4, Endian.Big);
 
             stream.Position = 0x18;
-            stream.WriteUInt32(chunkMetaOffset + chunkMetaSize, endian);
-            stream.WriteUInt32(chunkMetaOffset, endian);
-            stream.WriteUInt32(chunkMetaSize, endian);
+            stream.WriteUInt32(chunkMetaOffset + chunkMetaSize, inEndian);
+            stream.WriteUInt32(chunkMetaOffset, inEndian);
+            stream.WriteUInt32(chunkMetaSize, inEndian);
         }
 
         return retVal;

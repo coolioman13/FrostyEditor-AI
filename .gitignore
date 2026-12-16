@@ -224,3 +224,11 @@ AppPackages/
 #####
 # End of core ignore list, below put you custom 'per project' settings (patterns or path)
 #####
+
+# Frosty runtime caches & local workspace outputs
+Caches/
+.build/
+ModData/
+Mods/
+*.fbmod
+editor_config.json

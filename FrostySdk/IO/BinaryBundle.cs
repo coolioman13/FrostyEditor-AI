@@ -179,13 +179,68 @@ public class BinaryBundle
         magic == Magic.Standard || magic == Magic.Kelvin || magic == Magic.Encrypted;
 
     /// <summary>
-    /// Deserialize a binary stored bundle as <see cref="DbObject"/>.
+    /// Deserialize a binary stored bundle.
     /// </summary>
-    /// <param name="stream">The <see cref="DataStream"/> from which the bundle should be Deserialized from.</param>
-    /// <returns></returns>
-    /// <exception cref="InvalidDataException">Is thrown when there is no valid <see cref="Magic"/>.</exception>
     public static BinaryBundle Deserialize(DataStream stream)
     {
         return new BinaryBundle(stream);
+    }
+
+    /// <summary>
+    /// Reconstructs the full uncompressed BinaryBundle metadata block from a delta-patched bundle header.
+    /// Advances both streams past their metadata headers (to the start of block data).
+    /// </summary>
+    public static Utils.Block<byte> ReconstructDeltaMeta(DataStream deltaStream, DataStream? baseStream, out uint baseBundleSize)
+    {
+        uint magic = deltaStream.ReadUInt32(Endian.Big);
+        uint reserved = deltaStream.ReadUInt32(Endian.Big);
+        if (magic != 1 || reserved != 0)
+        {
+            throw new InvalidDataException($"Invalid delta bundle magic ({magic}, {reserved}).");
+        }
+
+        uint patchedSize = deltaStream.ReadUInt32(Endian.Big);
+        deltaStream.ReadUInt32(Endian.Big); // size of data after binary bundle
+
+        long startOffset = deltaStream.Position;
+
+        int bundleSize = deltaStream.ReadInt32(Endian.Big);
+        baseBundleSize = baseStream?.ReadUInt32(Endian.Big) ?? 0;
+        long baseBundleOffset = baseStream?.Position ?? -1;
+
+        Utils.Block<byte> result = new(bundleSize + 4);
+        using (BlockStream stream = new(result, true))
+        {
+            stream.WriteInt32(bundleSize, Endian.Big);
+
+            while (deltaStream.Position < patchedSize + startOffset)
+            {
+                uint packed = deltaStream.ReadUInt32(Endian.Big);
+                uint instructionType = (packed & 0xF0000000) >> 28;
+                int blockData = (int)(packed & 0x0FFFFFFF);
+
+                switch (instructionType)
+                {
+                    case 0:
+                        stream.Write(baseStream!.ReadBytes(blockData));
+                        break;
+                    case 4:
+                        baseStream!.Position += blockData;
+                        break;
+                    case 8:
+                        stream.Write(deltaStream.ReadBytes(blockData));
+                        break;
+                    default:
+                        throw new InvalidDataException($"Unknown delta bundle meta instruction {instructionType}.");
+                }
+            }
+
+            if (baseStream is not null)
+            {
+                baseStream.Position = baseBundleOffset + baseBundleSize;
+            }
+        }
+
+        return result;
     }
 }

@@ -4,26 +4,83 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:viewModels="clr-namespace:FrostyEditor.ViewModels"
              xmlns:models="clr-namespace:FrostyEditor.Models"
-             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             mc:Ignorable="d" d:DesignWidth="1360" d:DesignHeight="860"
              x:Class="FrostyEditor.Views.MainView"
              x:DataType="viewModels:MainViewModel"
              x:CompileBindings="True">
-  
-  <Grid RowDefinitions="Auto,2*,*" ColumnDefinitions="*,2*">
-    <ContentControl Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Content="{Binding Menu}" />
-    <ContentControl Grid.Row="1" Grid.RowSpan="2" Grid.Column="0"  Content="{Binding DataExplorer}" />
-    <ContentControl Grid.Row="2" Grid.Column="1" Content="{Binding Logger}" />
-    <TabControl Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" ItemsSource="{Binding Documents}">
-      <TabControl.ItemTemplate>
-        <DataTemplate>
-          <TextBlock Text="{Binding Header}" />
-        </DataTemplate>
-      </TabControl.ItemTemplate>
-      <TabControl.ContentTemplate>
-        <DataTemplate x:DataType="models:DocumentModel">
-          <ContentControl Content="{Binding Content}" />
-        </DataTemplate>
-      </TabControl.ContentTemplate>
-    </TabControl>
+
+  <Grid RowDefinitions="Auto,*,Auto,160,Auto">
+    <ContentControl Grid.Row="0" Content="{Binding Menu}" />
+
+    <Grid Grid.Row="1" ColumnDefinitions="380,Auto,*">
+      <TabControl Grid.Column="0">
+        <TabItem Header="Explorer">
+          <ContentControl Content="{Binding DataExplorer}" />
+        </TabItem>
+        <TabItem Header="Changes">
+          <Grid RowDefinitions="Auto,*" Margin="4">
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6" Margin="0,0,0,4">
+              <Button Content="Open" Command="{Binding OpenSelectedChangeCommand}" />
+              <Button Content="Revert" Command="{Binding RevertSelectedChangeCommand}" />
+            </StackPanel>
+            <ListBox Grid.Row="1" ItemsSource="{Binding Changes}" SelectedItem="{Binding SelectedChange}" DoubleTapped="OnChangeDoubleTapped">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="viewModels:ChangeItem">
+                  <TextBlock Text="{Binding Display}" FontSize="12" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Grid>
+        </TabItem>
+        <TabItem Header="Strings">
+          <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="4">
+            <ComboBox Grid.Row="0" ItemsSource="{Binding StringDatabases}" SelectedItem="{Binding SelectedStringDb}" Margin="0,0,0,4" />
+            <DockPanel Grid.Row="1" Margin="0,0,0,4">
+              <Button DockPanel.Dock="Right" Content="Search" Command="{Binding SearchStringsCommand}" Margin="4,0,0,0" />
+              <TextBox Watermark="Search text, ID_..., or hex..." Text="{Binding StringQuery}" />
+            </DockPanel>
+            <ListBox Grid.Row="2" ItemsSource="{Binding StringHits}" SelectedItem="{Binding SelectedStringHit}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="viewModels:StringHitItem">
+                  <TextBlock Text="{Binding Display}" FontSize="11" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Text}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <StackPanel Grid.Row="3" Spacing="4" Margin="0,6,0,0">
+              <TextBox Watermark="ID_M_... or 8-char hex hash" Text="{Binding EditStringId}" />
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Set" Command="{Binding SetStringCommand}" Margin="4,0,0,0" />
+                <TextBox Watermark="Localized string text..." Text="{Binding EditStringValue}" />
+              </DockPanel>
+            </StackPanel>
+          </Grid>
+        </TabItem>
+      </TabControl>
+
+      <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" />
+
+      <TabControl Grid.Column="2" ItemsSource="{Binding Documents}" SelectedItem="{Binding SelectedDocument}">
+        <TabControl.ItemTemplate>
+          <DataTemplate x:DataType="models:DocumentModel">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="{Binding Header}" VerticalAlignment="Center" />
+              <Button Content="×" Padding="4,0" FontSize="11" Background="Transparent" BorderThickness="0"
+                      IsVisible="{Binding CanClose}" Command="{Binding CloseCommand}" />
+            </StackPanel>
+          </DataTemplate>
+        </TabControl.ItemTemplate>
+        <TabControl.ContentTemplate>
+          <DataTemplate x:DataType="models:DocumentModel">
+            <ContentControl Content="{Binding Content}" />
+          </DataTemplate>
+        </TabControl.ContentTemplate>
+      </TabControl>
+    </Grid>
+
+    <GridSplitter Grid.Row="2" Height="4" ResizeDirection="Rows" />
+    <ContentControl Grid.Row="3" Content="{Binding Logger}" />
+    <Border Grid.Row="4" Padding="8,3" BorderThickness="0,1,0,0" BorderBrush="#44888888">
+      <TextBlock Text="{Binding StatusText}" FontSize="11" />
+    </Border>
   </Grid>
 </UserControl>

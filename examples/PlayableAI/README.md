@@ -1,0 +1,206 @@
+# Example Mod: PlayableAI (`v1.0.3`)
+
+**PlayableAI** is a full, programmatic **Plants vs. Zombies: Garden Warfare 2 (GW2)** mod built entirely with `FrostyAiCore` and `FrostySdk`'s lossless offline EBX v2 engine — no TypeSDK memory dump, no GUI clicking, and **100% reused vanilla GW2 textures, UI assets, VFX, SFX, and animations**.
+
+It started as a single playable Gargantuar prototype (`PlayableGargantuar v1.0.0–v1.0.8`) and grew into a 34-character expansion designed for **solo play, Backyard Battleground, and private dedicated servers (such as Cypress 2.0.0)**.
+
+> [!IMPORTANT]
+> **Copyright, License & Safety**
+> - This directory contains **only** the C# generator, verifier, and documentation (licensed under **GPL-3.0**, no code copied from `CadeEvs/FrostyToolsuite`). **No** copyrighted EA/PopCap `.fbmod`, `.ebx`, `.ebx.json`, `.res`, or `.chunk` files are included here.
+> - Base GW2 archives are opened **read-only**. This example never modifies the install folder and never touches `EAAntiCheat` (EA Javelin) or any running game process.
+> - Apply the **exact same** `.v5.fbmod` build to **both** the Cypress server and client. Do not use gameplay mods in official multiplayer lobbies.
+
+---
+
+## Contents
+
+| Path | Purpose |
+| --- | --- |
+| [BuildPlayableAi/Program.cs](BuildPlayableAi/Program.cs) | Deterministic generator that reads a local baseline project + read-only GW2 archives and emits the complete `PlayableAI v1.0.3` git-friendly mod project (`project.json`, `.ebx.json`, cross-bundled `RES`, and `localization/us_loc` overrides). |
+| [BuildPlayableAi/BuildPlayableAi.csproj](BuildPlayableAi/BuildPlayableAi.csproj) | .NET 8 console project referencing `FrostyAiCore`, `FrostyModSupport`, and `FrostySdk`. |
+| [VerifyPlayableAi/Program.cs](VerifyPlayableAi/Program.cs) | Automated offline verifier + `.fbmod` exporter (`v5`, `v6`, or `both`) + `mod_inspect` CAS/SHA-1 checker + optional temporary `ModData` apply check. |
+| [VerifyPlayableAi/VerifyPlayableAi.csproj](VerifyPlayableAi/VerifyPlayableAi.csproj) | .NET 8 console project for the verifier. |
+| [README.md](README.md) | This guide, architecture overview, and the full chronological debugging post-mortem. |
+
+---
+
+## What the Mod Adds
+
+- **34 playable non-turret AI, bosses, Gnomes, and special characters** (all vanilla 16 playable classes remain intact at slots `[0..7]`):
+  - **Plants & Gnomes (15 added -> 23 selectable / 27 total):** Imitater, Hypno-Shroom, Weed, Dandelion, Marigold, Big Squash, Sunflower Queen, Super Bean, Giga-Torchwood, Junkasaurus, Pizza Chomper, Green Laser Goat, Gnome, Giga Gnome, Gnome King.
+  - **Zombies (19 added -> 27 selectable / 30 total):** Gargantuar (expanded from baseline), Browncoat, Exploding Imp, Future Imp, Berserker, Robo-Zombie, Disco Zombie, Baron von Bats, Yeti, Spooky Sasquatch, Mini Sasquatch, Zen Sensei, Mech Gargantuar, Renegade Imp, Renegade Mech, Goat, Gargoatuar, Zomboss Cat-Mech, Purple Laser Goat.
+- **Imitater rework:** Can equip all **121** vanilla playable primary weapons (plus Potato Melee = 122), swaps in compatible vanilla & boss abilities (excluding 7 class-rig-locked abilities such as `u_impkata`, `u_cornleap`, barrels, `u_whirlwind`, and jackhammers), and gains 4 **self-polymorph** abilities (40s, cancelable early) into **Imitater Gargantuar**, **Imitater Disco Zombie**, **Imitater Baron von Bats**, and **Imitater Zen Sensei**.
+- **Buffed Hypno-Shroom & weak horde AI:** Tuned HP, reload times, fire rates, projectile/trapezoid damage, and zero `OnSpawnSelfDamage` on explosive abilities (`Dandelion Boom`, Imp grenades, `Future Nova`, etc.) so weak horde classes feel fun to play.
+- **Auto-paired variant models/costumes (`v1.0.3`):** Switching `WeaponSlot_0` primary weapons in the booth automatically equips the matching character body and prop via `WeaponVisualTable` (without manual costume swaps or overlapping meshes) across **10 multi-variant kits**:
+  - `zombie_gargantuar` (Giga-Gargantuar + pole, Classic Gargantuar + pole, Captain Smasher + pirate cannon, Shield Gargantuar + pole)
+  - `plant_junkasaurus` (4 color mech bodies matched to the 4 Horn Lasers)
+  - `zombie_zombosscat` (4 color mech bodies matched to the 4 Tail Lasers)
+  - `plant_squash` (Spooky Squash / Big Squash)
+  - `plant_sunflowerqueen` (Sunflower Queen / Royal Hypno-Flower)
+  - `plant_superbean` (Super Bean / Super Chili Bean)
+  - `plant_gigatorchwood` (Giga-Torchwood / Boss Torchwood)
+  - `gnome_base` (Shooter Gnome + gun / Mallet Gnome + mallet)
+  - `zombie_browncoat` (Classic Browncoat / Coffin pistol hands / Karate Zombie + headband)
+  - `zombie_goat` (Classic / Psychedelic / Zomburger Delivery Goat)
+  - *(Single-body classes with bonus/recolor skins — Giga Gnome, Gnome King, Exploding Imp, Disco Zombie, Baron von Bats, Zen Sensei, Weed, and Yeti's Treasure Yeti skin alongside its auto-equipped Yeti King crown — retain their selectable `ID_M_CUST_CATEGORY_COSTUME` list.)*
+- **Fixed jump abilities (`v1.0.3`):** All 9 AI/special jump abilities (`gargantuarjump`, `ai_allstarjump`, `discojump`, `futureimphighjump_weapon`, `roboassaultjetpackjump_weapon`, `karatehighjump_weapon`, `zensenseihighjump_weapon`, `deliverychomperjump`, `racegoatjump`) use clean launch physics (`LaunchBuffEffectData`), synced `CharacterPhysicsBodyData`, `PVZCharacterCustomPhysicsMotionComponentData`, and vanilla-matching fire/deploy flags.
+- **Scrollable character-select list & fixed booth cameras (`v1.0.1`):** `spawnclasslist` enables viewport scrolling (`NumItemsToDisplay = 9`), `spawnscreen` gets bouncing `Class Arrow Up/Down` indicators + clickable hitboxes reusing vanilla arrow widgets and bounce transforms, and `customizationcharacterswitch` routes all `ClassIndex >= 8` entries to existing booth cameras.
+- **Native custom & ability keybinds (`v1.0.2`):** All 34 playable AI soldiers use GW2's user-rebindable `venicesoldierinputconcepts` / `venicesoldierinputmapping` assets so custom binds (e.g., Interact) and Ability slots 1–3 behave identically to vanilla classes.
+- **Temporary Unlock All (no MP lock):** Clears `online/commerce/packs/packconfiguration_all` `UnlockInfos = []` only while the mod is active (and sets `AutoAvailable = true`, `AvailableForPlayer = UnlockAvailability_All` on AI weapon unlocks).
+
+---
+
+## Architecture: How It Uses `FrostyAiCore`
+
+Rather than hand-editing hundreds of JSON files in a GUI, `BuildPlayableAi` treats the entire mod as reproducible code built on top of four `FrostyAiCore` services:
+
+1. **`ModWorkspace`:** Loads GW2 archives read-only (reusing `Caches\pvz2.cache` via `--base-dir` for ~2s startup instead of ~50s cold cache generation), opens the project directory, resolves bundle IDs, reads/writes `DynamicEbxDocument`s, and persists `project.json` + `.ebx.json` + declarative `localization/us_loc` overrides.
+2. **`DynamicEbxDocument` & `EbxEditorService`:**
+   - Generates **deterministic GUIDs** (`EbxEditorService.DeterministicGuid("PlayableAI.v1:" + seed)`) so rebuilds stay diff-friendly and reproducible.
+   - Clones vanilla soldiers, physics, buffs, and spawn templates (`CloneVanillaDoc`), rewiring all internal GUID references.
+   - Injects missing Frostbite components (such as `BeamAnchorComponentData`, `PVZEntityInteractionComponentData`, `PVZCharacterCustomPhysicsMotionComponentData`, `BuffApplicatorComponentData`, and extra `PVZTargetCameraData` slots) by cloning real vanilla donor instances and copying their full schema dependency closure (`CopyTypeClosure` into `doc.LocalTypes`).
+   - Sorts `NetworkRegistryAsset.Objects` strictly ascending by big-endian `InstanceGuid` (`EbxEditorService.EnsureNetworkRegistrySorted`).
+   - Round-trip validates every added and modified EBX binary (`EbxEditorService.Validate(name, checkRoundTrip: true)`).
+3. **`LocalizedStringCodec` & `UIItemDescriptionAsset` reuse:**
+   - Keeps every player-facing string out of EBX via `ID_M_MOD_PAI_*` keys hashed with GW2's case-sensitive DJB-like hash (`0xFFFFFFFF`, `h = h * 33 + c`).
+   - Cross-bundles only verified vanilla textures (`ui/assets/bossheads/*`, card images, ability icons) into `win32/_pvz/ui/flow/bundle/uidefaultstaticbundle` — always pairing both the `TextureAsset` EBX and its matching `Texture` RES, while leaving global superbundle-only streaming chunks (`bundles: []`) alone.
+4. **`Gw2AssistantService` & `ModBuilderService`:**
+   - Runs `AuditMod()` to catch rule/invariant regressions before packaging.
+   - Exports both `.fbmod` **v6** (Frosty 2.0) and **v5** (Frosty Mod Manager 1.0.6.x) via `BuildMod(outPath, "both")`, verifies every compressed/uncompressed CAS block and SHA-1 via `InspectMod()`, and optionally exercises `ApplyMods()` against a disposable `ModData` folder.
+
+---
+
+## Prerequisites & How to Run
+
+### Prerequisites
+- [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0) (or newer targeting `net8.0`; `git` is optional).
+- A legal local install of **PvZ: Garden Warfare 2** (opened read-only).
+- A warmed `FrostyCli` build directory (e.g., `FrostyCli\bin\Release\net8.0`) containing `Caches\pvz2.cache` (created automatically the first time `FrostyCli` loads the game; if a running MCP server locks `Debug`, build `Release`).
+- The local **`PlayableGargantuar` baseline project** (`Mods\PlayableGargantuar`, passed via `--baseline`). It is intentionally **not** committed into `examples/PlayableAI/` because its 22 `.ebx.json` files are exported edits of vanilla GW2 assets; it provides:
+  - `online/commerce/packs/packconfiguration_all` (`UnlockInfos = []`)
+  - 3 added assets in `characterssharedbundleasset`: `mods/playable_gargantuar/soldiers/mpzombie_gargantuar`, `mods/playable_gargantuar/physics/mpzombie_gargantuar_physics`, and `mods/playable_gargantuar/kits/zombie_gargantuar`
+  - 8 baseline Gargantuar weapons/unlocks + 4 cross-bundled bosshead textures (EBX + RES) in `uidefaultstaticbundle` + 24 baseline `us_loc` strings + `icon.png`.
+  - `BuildPlayableAi` copies `--baseline` into `--out` (skipping `out/` and `*.fbmod`) so the baseline backup stays untouched.
+
+### 1. Build Both Example Tools (from repo root)
+
+```powershell
+dotnet build examples\PlayableAI\BuildPlayableAi\BuildPlayableAi.csproj -c Release --nologo
+dotnet build examples\PlayableAI\VerifyPlayableAi\VerifyPlayableAi.csproj -c Release --nologo
+```
+
+### 2. Generate the `PlayableAI` Project
+
+```powershell
+dotnet run --project examples\PlayableAI\BuildPlayableAi\BuildPlayableAi.csproj -c Release --no-build -- `
+  --game "C:\Program Files (x86)\Steam\steamapps\common\PVZGW2" `
+  --base-dir ".\FrostyCli\bin\Release\net8.0" `
+  --baseline ".\Mods\PlayableGargantuar" `
+  --out ".\Mods\PlayableAI" `
+  --report ".\Mods\PlayableAI\build_report.txt"
+```
+
+### 3. Verify, Build `.fbmod` (`v5` + `v6`), Inspect, and Optionally Test-Apply
+
+```powershell
+dotnet run --project examples\PlayableAI\VerifyPlayableAi\VerifyPlayableAi.csproj -c Release --no-build -- `
+  --game "C:\Program Files (x86)\Steam\steamapps\common\PVZGW2" `
+  --base-dir ".\FrostyCli\bin\Release\net8.0" `
+  --project ".\Mods\PlayableAI" `
+  --out ".\Mods\PlayableAI\out\PlayableAI.fbmod" `
+  --format both `
+  --audit-json ".\Mods\PlayableAI\out\audit.json"
+```
+
+To also verify `ModData` generation into a temporary folder, add `--apply-to ".\ModData\PlayableAI_Test"`. Because `ApplyMods` creates a Windows directory junction pointing into the read-only game folder's `Data`, **always** remove temporary `ModData` folders with `cmd /c "rmdir /s /q ..."` (never `Remove-Item -Recurse` or `Directory.Delete(..., true)`):
+
+```powershell
+cmd /c "rmdir /s /q `"$PWD\ModData\PlayableAI_Test`""
+```
+
+> [!NOTE]
+> `gw2_audit_mod` reports **0 errors**, **0 style notes**, and **2 expected warnings** noting that `gameplay/teams/plants` (`12 -> 27`) and `gameplay/teams/zombies` (`12 -> 30`) exceed the vanilla 12-slot `SoldierCustomization` length. That conservative warning stays enabled for general single-character mods; for `PlayableAI`, expanding both arrays with contiguous `IsSelectable = true` kits at `[0..N-1]` plus updated `customizationcharacterswitch` entries works on Cypress when the identical `.v5.fbmod` is applied to server and client.
+
+---
+
+## The Journey: Every Bug We Hit & Fixed
+
+Every major rule now documented in [docs/GW2_MODDING_RULES.md](../../docs/GW2_MODDING_RULES.md) §9 came straight out of building this mod and debugging real crashes on **Frosty Mod Manager 1.0.6.x** and **Cypress 2.0.0** using **binary-search bisect builds** (tiny single-feature `.fbmod` slices like `onlyunlockall`, `onlyuiandbossheads`, `onlylocalazation`, `onlyweapons`, `onlyaddedebxin`, `onlyteamszombies`, `onlynetworkregistry`, `roundtripvanillahovergoat`, `teamsandcloneonly`, `nrandcloneonly`, and `kitwithcsbweapons_vanillasoldier`).
+
+### Phase 1 — `PlayableGargantuar v1.0.0 -> v1.0.8` (Getting One Boss to Boot & Spawn)
+
+1. **Server crash `0xC0000005` & client startup black screen (CAS block expansion):**
+   - *Symptom:* Cypress dedicated server exited with `0xC0000005` a few seconds after `Initialized Dedicated Server` when `NetworkRegistryAsset` was included (`nrandcloneonly` failed while `teamsandcloneonly` worked); later, `onlylocalazation` produced a solid black screen on client startup.
+   - *Root cause:* High-entropy tables — random-looking GUID lists (`NetworkRegistryAsset`, e.g., `blk[9]` `32045 >= 31920`) and `(hash, offset)` tables (`us_loc`, e.g., `blk[0]` `65556 >= 65536`) — can **expand** under LZ4 past either `decompressedSize` or GW2's fixed `0x10000` (64 KB) scratch buffer.
+   - *Fix:* Updated `Cas.CompressData` to fall back to uncompressed `CompressionType.None` (`0x00`, magic nibble `7`, `rawBufferSize == decompressedSize`) whenever a block does not shrink or hits `MaxBufferSize`, and added `Cas.ValidateCompressedBlocks` in `ModBuilderService.BuildMod` + `verification.badCasBlocks` in `mod_inspect`.
+2. **`.fbmod` v5 header & metadata compatibility (FMM 1.0.6.x):**
+   - *Root cause:* FMM 1.0.6.x reads `ProfileName` as a 7-bit length-prefixed UTF-8 string **without** a trailing NUL (`21` bytes for `GW2.Main_Win64_Retail`) and uses 16-byte `(int64 offset, int64 size)` data-header entries (vs 12-byte `(int64, int32)` in v6). `Details.Title` should also stay within `[A-Za-z0-9._-]+`.
+   - *Fix:* Fixed `FrostyMod.SaveV5` and enforced safe `Details.Title` checks in `gw2_audit_mod`.
+3. **EBX v2 serialization & `UITextDatabase` alignment:**
+   - *Root cause:* Serialized EBX v2 instances needed zero-padding to `TypeDescriptor.Size` plus a trailing `0` byte before `Pad(16)` after `dataBlock`. `UITextDatabase` chunks required 4-byte total alignment, strictly ascending unsigned `uint32` hash sorting, and matching `BinaryChunkSize`.
+   - *Fix:* Fixed `DynamicEbxDocument.ToBytes` and `LocalizedStringCodec.Serialize`, with automated round-trip and build-time checks.
+4. **Kit bundling, `NetworkRegistryAsset`, and `AddonVisualTable` invariants:**
+   - *Root cause:* Editing the vanilla `gameplay/kits/zombie_gigagargantuar` mutated a 21-bundle asset; cross-bundle weapon/visual unlocks caused missing references; sharing an internal `AddonVisualTable` across two `WeaponVisualPair`s or using 1-based `GestureSlots` broke kits; and `NetworkRegistryAsset.Objects` must be strictly sorted by `Guid.CompareToBigEndian` on `InstanceGuid` while **excluding** `SpecialModeComponentData` and `CharacterPhysicsData`.
+   - *Fix:* Cloned the kit into `mods/playable_gargantuar/kits/zombie_gargantuar` in `characterssharedbundleasset`, ensured every referenced unlock lives in `characterssharedbundleasset`, gave every `WeaponVisualPair` its own `AddonVisualTable`, kept `GestureSlots` 0-based, and paired every cross-bundled bosshead `TextureAsset` EBX with its matching `Texture` RES in `uidefaultstaticbundle` (leaving global superbundle-only chunks with `bundles: []` untouched).
+5. **Zomboss Cat appearing instead of Gargantuar + `Disconnect: Invalid loadout (KickedOut)`:**
+   - *Symptom:* Opening the 9th Zombie slot in the customization booth showed a giant pink Zomboss Cat-Mech (`ID_M_CHAR_NAME_ZOMBOSSCAT`) with 4 solid black variant squares, and selecting it kicked the player with `Invalid loadout`.
+   - *Root cause:* GW2 indexes `PVZTeamData.SoldierCustomization` contiguously from `0` for `IsSelectable = true` kits. Placing Gargantuar after an `IsSelectable = false` kit (`zombie_zombosscat` at `[8]`) caused the booth to pick the unselectable cat instead.
+   - *Fix:* Kept **all** `IsSelectable = true` kits contiguous at `[0..N-1]`, pushing unselectable kits to the tail (and verified in `gw2_audit_mod`). That got Gargantuar cleanly spawning, fighting, reviving, and interacting in `v1.0.8`!
+
+### Phase 2 — `PlayableAI v1.0.0 -> v1.0.1` (Scaling to 34 Classes, Booth Black Screen & Scrolling)
+
+6. **Second booth visit / character-switch black screen:**
+   - *Root causes:*
+     - `gameplay/gamemodes/customizationsetups/customizationcharacterswitch` only defined `SelectEventEntityData` entries for `ClassIndex 0..7`. Because both team camera setups call `ReleaseControl` on all 16 booth cameras on every switch, re-entering the booth as a custom class (`>= 8`) left zero cameras active.
+     - `aim_default_nozoom`'s primary instance is a `DataContainerAsset` wrapper; 24 cloned soldiers needed `PVZCharacterWeaponsComponentData.DefaultAimingController` pointed at its exported `SoldierAimingSimulationData` sub-instance (`e454e96d-...`) instead.
+     - 27 exported `SyncedBoolEntityData` / `LogicPrefabReferenceObjectData` instances on cloned soldiers were missing from `characterssharedbundleasset_networkregistry_win32`.
+     - Baron von Bats and Exploding Imp had only 1 `PVZTargetCameraData` slot instead of 3, and Baron von Bats / Zen Sensei had backwards `Cameras[0]` (`TargetRotationOffset = 0`, `KeepTargetPitch = false`).
+     - `PVZCharacterHealthComponentData.MaxHealth` had to match `PVZCharacterEntityData.MaxHealth`, and empty `WeaponVisualTable`s had to be `null`.
+   - *Fix:* Extended `customizationcharacterswitch` with events for all added plant/zombie indices, resolved the exported `SoldierAimingSimulationData` GUID, registered all non-`SpecialModeComponentData` exported soldier instances in CSB NR, padded cameras to 3 + ManDown/Spectate and flipped backwards `Cameras[0]`, synced health, and emitted `null` for empty `WeaponVisualTable`s.
+7. **Unscrollable 23- / 27-class character-select list:**
+   - *Root cause:* Vanilla `ui/widget/list/spawn/spawnclasslist` leaves `NumItemsToDisplay = 0`, disabling viewport scrolling (even though `spawnclassrow` already lays out rows at `PositionIndex * 85`).
+   - *Fix:* Set `NumItemsToDisplay = 9` (keeping `Size = 256×256` intact because `UILayoutMode_AnchorOffset` computes `topLeft = parentSize * Anchor + Offset - elementSize * Anchor`), and added bouncing `Class Arrow Up/Down` visuals + clickable hitboxes to `ui/screens/spawn/spawnscreen` (visuals in `UIElementLayerEntityData.Elements`, logic entities in `Components`), wired to `CanScrollUp` / `CanScrollDown` / `NavigateUp` / `NavigateDown` while reusing the variant list's existing arrow assets and bounce transforms.
+
+### Phase 3 — `PlayableAI v1.0.2` (Custom & Ability Keybinds)
+
+8. **Interact stuck on `E` and broken ability binds on 17/34 AI soldiers:**
+   - *Root cause:* 17 legacy AI soldiers referenced obsolete `gameplay/input2/peashooterinputconcepts` and `peashooterinputmapping` on `PlayerEntryComponentData`. Only `venicesoldierinputconcepts` is registered in `InputConfigurationAsset.UserConfigurableActionMaps`, so those soldiers ignored user-rebound keys (locking Interact to `E`), left Ability 2/3 keyboard concepts unbound, and omitted `ConceptMenu`/`ConceptScoreboard`. Furthermore, `venicesoldierinputmapping`'s primary instance is another `DataContainerAsset` wrapper.
+   - *Fix:* Repointed `InputConceptDefinition` to `venicesoldierinputconcepts` (`EntryInputActionMapsData`) and `InputMapping` to `venicesoldierinputmapping`'s exported `InputActionMappingsData` sub-instance (`115d78b4-...`), enforced `ForbiddenForHuman = false`, and kept both global startup assets out of `characterssharedbundleasset`.
+
+### Phase 4 — `PlayableAI v1.0.3` (Jump Abilities & Auto-Paired Variant Models)
+
+9. **Gargantuar Super Jump and AI jump abilities not launching:**
+   - *Root causes found by inspecting all 9 jump weapons, all 19 vanilla human soldiers, all 34 mod soldiers, and all 90 vanilla `ApplyOnWeaponFire` weapons:*
+     - `InjectJumpOrPolyBuff` (`gargantuarjump`, `ai_allstarjump`, `discojump`, and Imitater's 4 polymorphs) had set `SkipDeployAnimation = true`, `SkipFireAnimation = true`, `ApplyOnCollision/ApplyOnShockwave = false`, and `ReactivateCooldownTime = 0.2`. Across the entire vanilla game, **0 out of 90** `ApplyOnWeaponFire` weapons set `SkipDeployAnimation` or `SkipFireAnimation` to `true`, and all vanilla launch-jump weapons use `ApplyOnCollision = ApplyOnShockwave = true` and `ReactivateCooldownTime = 0`.
+     - **18/34** mod soldiers (including baseline `mpzombie_gargantuar`, Mech Gargantuar, Big Squash, Disco Zombie, Zen Sensei, Future Imp, Exploding Imp, Robo-Zombie, Mini Sasquatch, Marigold, and Imitater) lacked `PVZCharacterCustomPhysicsMotionComponentData`, which is present on **19/19** vanilla human soldiers.
+     - **18/34** mod soldiers with cloned `CharacterPhysicsData` had `PVZCharacterEntityData.CharacterPhysics` updated **without** updating `CharacterPhysicsBodyData.CharacterPhysics`, leaving Havok simulating vanilla `Mass = 2000–5000` physics bodies.
+     - Boss physics still had `Mass = 250` (vs `180` on playable Torchwood/Shrimp Mech/Goat) and `OnGroundStateData.AllowedDistanceFromGround = 1.0` (vs `0.5` on every vanilla human jumper).
+     - `futureimphighjump_weapon` and `roboassaultjetpackjump_weapon` still carried Foot Soldier RPZ `SpecialModeWeaponComponentData` (`ID = "RPZ"`) and `SpecialModeBuffEffectData` (`Value = 6`), even when equipped by rigs lacking `SpecialModeComponentData` (like Exploding Imp).
+   - *Fix:* Flipped `SkipDeployAnimation = false`, `SkipFireAnimation = false`, `ApplyOnCollision = ApplyOnShockwave = true` (for jumps), `DeployTime = 0.1`, and `ReactivateCooldownTime = 0`; cloned `PVZCharacterCustomPhysicsMotionComponentData` from `mpzombie_swat` (`+1` client/server component count, `+0` transform count, verified by diffing `aizombie_browncoat_base` vs `aizombie_disco`) onto all missing soldiers including baseline `mpzombie_gargantuar`; synced `CharacterPhysicsBodyData.CharacterPhysics` on all 18 mismatched soldiers; capped cloned boss physics at `Mass = 150` and `AllowedDistanceFromGround = 0.5`; moved `superjump_gargantuar` / `superjump_boss` to `weaponssharedbundleasset` only with vanilla `Blending = (0, 1, 0.25)`; and stripped RPZ special-mode components/effects from `futureimphighjump` and `roboassaultjetpackjump` (normalizing cooldowns to `3.5–4.0s`).
+10. **Variant costumes not matching `WeaponSlot_0` by default (plus overlapping Junkasaurus / Cat-Mech bodies):**
+    - *Root cause:* Multi-variant kits listed all bodies in a selectable `VisualTable` `ID_M_CUST_CATEGORY_COSTUME` slot while `WeaponVisualTable` only attached props (or was `null`). Vanilla kits (`zombie_swat`, `plant_peashooter`, `plant_junkasaurus`, `zombie_zombosscat`) never put `ID_M_CUST_CATEGORY_COSTUME` inside `AddonVisualTable` (`0` across the whole game) — instead they put `[body, ...props]` inside a single `ID_M_CUST_CATEGORY_DEFAULT` (`Selectable = false`) `CustomizationUnlockParts` (`150` across the game) per `WeaponVisualPair` and omit the body from `VisualTable`. In addition, our earlier `ExtractKitDefaultVisuals` helper had inadvertently grabbed all 4 color bodies of `plant_junkasaurus` and `zombie_zombosscat` at once as stacked `DEFAULT` entries.
+    - *Fix:* Added `BodyOwnedByWeaponPairs` to `BuildKit`, updated `ExpandGargantuarBaselineKit`, and extracted `plant_junkasaurus` / `zombie_zombosscat`'s exact vanilla `WeaponVisualTable` pairs — giving all 10 multi-variant kits automatic default body + prop swapping per `WeaponSlot_0` primary with zero double-mesh overlap (and `VisualTable = null` when no shared fixed parts remain).
+
+---
+
+## Verification Snapshot (`v1.0.3`, Offline)
+
+The included `VerifyPlayableAi` tool verifies the built `v1.0.3` project offline:
+- **EBX round-trip validation:** `448/448` passed (`0` failures).
+- **GW2 audit:** `passed = true`, `0` errors, `0` style notes, `2` expected team-length warnings.
+- **References & NetworkRegistry:** `0` bad `DataContainerAsset` refs, `0` missing external refs, `0` dangling internal refs, `0` legacy `peashooterinput` refs, `CSB NR` (`17,391`) & `WSB NR` (`2,555`) strictly big-endian sorted with `0` duplicates.
+- **Soldiers (34):** `0` aiming, health, NR, camera, input, `ForbiddenForHuman`, `CharacterPhysicsBodyData` mismatch, missing `PVZCharacterCustomPhysicsMotionComponentData`, or mass/ground-distance failures.
+- **Kits (34):** `0` empty `WeaponVisualTable`, `0` shared `AddonVisualTable`, `0` body/costume overlaps, `0` missing `Slot0` variant pairs, `0` unlocks outside `characterssharedbundleasset`.
+- **Jumps (9) & Imitater polymorphs (4):** All pass with `ApplyOnWeaponFire = true`, `SkipDeployAnimation = false`, `SkipFireAnimation = false`, `ReactivateCooldownTime = 0`, no `SpecialMode` blockers, and verified `weaponssharedbundleasset` + WSB NR membership.
+- **Packaging & apply:** `both` export (`519` resources, `451` data blocks, `0` warnings); `PlayableAI.v5.fbmod` and `PlayableAI.v6.fbmod` both pass `mod_inspect` (`valid = true`, `497` CAS blocks — `494` compressed + `3` uncompressed fallback — `0` bad CAS blocks, `0` SHA-1 mismatches); `ApplyMods` succeeds on `.v5.fbmod` into a disposable `ModData` directory.
+
+*(Note: `v1.0.3`'s live jump feel and automatic variant model switching should still be confirmed in-game on Cypress after applying the new `PlayableAI.v5.fbmod` to both server and client.)*
+
+---
+
+## Further Reading
+
+- [docs/GW2_MODDING_RULES.md](../../docs/GW2_MODDING_RULES.md) — Complete rulebook & §9 Frostbite/GW2 engine invariants.
+- [docs/GW2_ASSET_CATALOG.md](../../docs/GW2_ASSET_CATALOG.md) — Verified GW2 superbundles, folders, fonts, and real asset paths.
+- [docs/AI_TOOLS_REFERENCE.md](../../docs/AI_TOOLS_REFERENCE.md) — Reference for all 74 MCP/CLI/batch/bridge tools.
+- [AGENTS.md](../../AGENTS.md) — Agent workflow and repository conventions.

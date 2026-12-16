@@ -41,7 +41,7 @@ public class InstallChunkWriter : IDisposable
             {
                 int index = int.Parse(Path.GetFileName(file).AsSpan()[4..][..^4]);
                 m_casIndex = Math.Max(index, m_casIndex);
-                File.CreateSymbolicLink(Path.Combine(m_dir, $"cas_{index:D2}.cas"), file);
+                Frosty.Sdk.Utils.Utils.LinkFileOrCopy(Path.Combine(m_dir, $"cas_{index:D2}.cas"), file);
             }
         }
 
@@ -80,6 +80,11 @@ public class InstallChunkWriter : IDisposable
 
     public void WriteCatalog()
     {
+        if (m_data.Count == 0)
+        {
+            return;
+        }
+
         Block<byte> catalog = new(16);
         if (!FileSystemManager.TryResolvePath(Path.Combine(m_installChunk.InstallBundle, "cas.cat"), out string? originalPath))
         {

@@ -1,6 +1,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Frosty.Sdk.Ebx;
 using Frosty.Sdk.IO;
@@ -125,5 +128,119 @@ public static class Utils
         }
 
         return 0;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    /// <summary>
+    /// Links <paramref name="inLinkPath"/> to <paramref name="inTargetPath"/> using a symlink,
+    /// falling back to a Windows hard link and finally a file copy so no elevation is required.
+    /// </summary>
+    public static void LinkFileOrCopy(string inLinkPath, string inTargetPath)
+    {
+        if (File.Exists(inLinkPath))
+        {
+            File.Delete(inLinkPath);
+        }
+
+        string? parent = Path.GetDirectoryName(inLinkPath);
+        if (!string.IsNullOrEmpty(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
+
+        try
+        {
+            File.CreateSymbolicLink(inLinkPath, inTargetPath);
+            return;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (PlatformNotSupportedException) { }
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && CreateHardLinkW(inLinkPath, inTargetPath, IntPtr.Zero))
+        {
+            return;
+        }
+
+        File.Copy(inTargetPath, inLinkPath, true);
+    }
+
+    /// <summary>
+    /// Links <paramref name="inLinkPath"/> to <paramref name="inTargetPath"/> using a symlink,
+    /// falling back to a Windows directory junction (no admin needed) and finally a recursive copy.
+    /// </summary>
+    public static void LinkDirectoryOrCopy(string inLinkPath, string inTargetPath)
+    {
+        if (Directory.Exists(inLinkPath))
+        {
+            if ((System.IO.File.GetAttributes(inLinkPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                System.IO.Directory.Delete(inLinkPath, false);
+            }
+            else
+            {
+                System.IO.Directory.Delete(inLinkPath, true);
+            }
+        }
+
+        string? parent = Path.GetDirectoryName(inLinkPath);
+        if (!string.IsNullOrEmpty(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
+
+        try
+        {
+            Directory.CreateSymbolicLink(inLinkPath, inTargetPath);
+            return;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (PlatformNotSupportedException) { }
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            try
+            {
+                ProcessStartInfo psi = new()
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{inLinkPath}\" \"{Path.GetFullPath(inTargetPath)}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (Process? proc = Process.Start(psi))
+                {
+                    proc?.WaitForExit(15000);
+                    if (proc?.ExitCode == 0 && Directory.Exists(inLinkPath))
+                    {
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                // fall through to copy
+            }
+        }
+
+        CopyDirectoryRecursive(inTargetPath, inLinkPath);
+    }
+
+    private static void CopyDirectoryRecursive(string inSourceDir, string inDestDir)
+    {
+        Directory.CreateDirectory(inDestDir);
+        foreach (string file in Directory.EnumerateFiles(inSourceDir))
+        {
+            LinkFileOrCopy(Path.Combine(inDestDir, Path.GetFileName(file)), file);
+        }
+        foreach (string dir in Directory.EnumerateDirectories(inSourceDir))
+        {
+            CopyDirectoryRecursive(dir, Path.Combine(inDestDir, Path.GetFileName(dir)));
+        }
     }
 }

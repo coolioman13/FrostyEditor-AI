@@ -33,6 +33,11 @@ public partial class FolderTreeNodeModel : ObservableObject
 
     public static FolderTreeNodeModel Create()
     {
+        if (!AssetManager.IsInitialized)
+        {
+            return new FolderTreeNodeModel("Loading...");
+        }
+
         FolderTreeNodeModel root = new("ROOT") { IsExpanded = true };
 
         foreach (EbxAssetEntry entry in AssetManager.EnumerateEbxAssetEntries())

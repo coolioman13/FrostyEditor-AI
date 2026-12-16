@@ -101,19 +101,35 @@ internal static partial class Program
             name: "--output",
             description: "The path where the created mod should be saved to, defaults to the project path with the fbmod extension.");
 
-        Command updateModCommand = new("create-mod", "Creates a mod from a project.")
+        Option<string> formatOption = new(
+            name: "--format",
+            getDefaultValue: () => "v6",
+            description: "Output .fbmod format: v6 (Frosty 2.0), v5 (Frosty Mod Manager 1.0.6.x), or both.");
+
+        Command createModCommand = new("create-mod", "Creates a mod from a project.")
         {
             gameArg,
             projectArg,
             outputOption,
+            formatOption,
             pidOption,
             key1Option,
             key2Option,
             key3Option
         };
-        rootCommand.AddCommand(updateModCommand);
+        rootCommand.AddCommand(createModCommand);
 
-        updateModCommand.SetHandler(CreateMod, gameArg, pidOption, key1Option, key2Option, key3Option, projectArg,
-            outputOption);
+        createModCommand.SetHandler(ctx =>
+        {
+            CreateMod(
+                ctx.ParseResult.GetValueForArgument(gameArg),
+                ctx.ParseResult.GetValueForOption(pidOption),
+                ctx.ParseResult.GetValueForOption(key1Option),
+                ctx.ParseResult.GetValueForOption(key2Option),
+                ctx.ParseResult.GetValueForOption(key3Option),
+                ctx.ParseResult.GetValueForArgument(projectArg),
+                ctx.ParseResult.GetValueForOption(outputOption),
+                ctx.ParseResult.GetValueForOption(formatOption) ?? "v6");
+        });
     }
 }

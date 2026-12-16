@@ -246,7 +246,7 @@ public class EbxWriter : BaseEbxWriter
             index = AddType(name,
                 nameHash,
                 m_fieldDescriptors.Count,
-                (byte)enumNames.Length,
+                (ushort)enumNames.Length,
                 4,
                 typeMeta!.Flags,
                 4,
@@ -307,7 +307,7 @@ public class EbxWriter : BaseEbxWriter
             string name = inType.GetName();
 
             uint nameHash = (uint)Utils.Utils.HashString(name);
-            index = AddType(name, nameHash, m_fieldDescriptors.Count, (byte)classProperties.Count, 4, typeMeta!.Flags,
+            index = AddType(name, nameHash, m_fieldDescriptors.Count, (ushort)classProperties.Count, 4, typeMeta!.Flags,
                 8, 0);
 
             EbxTypeDescriptor typeDesc = m_typeDescriptors[index];
@@ -375,7 +375,7 @@ public class EbxWriter : BaseEbxWriter
 
             uint nameHash = (uint)Utils.Utils.HashString(name);
 
-            index = AddType(name, nameHash, m_fieldDescriptors.Count, (byte)objProperties.Count, 1, typeMeta!.Flags, 0,
+            index = AddType(name, nameHash, m_fieldDescriptors.Count, (ushort)objProperties.Count, 1, typeMeta!.Flags, 0,
                 0);
 
             EbxTypeDescriptor typeDesc = m_typeDescriptors[index];
@@ -442,9 +442,12 @@ public class EbxWriter : BaseEbxWriter
             case TypeEnum.Class:
             case TypeEnum.CString:
             case TypeEnum.TypeRef:
-            case TypeEnum.FileRef:
                 fieldSize = 4;
                 alignment = 4;
+                break;
+            case TypeEnum.FileRef:
+                fieldSize = 8;
+                alignment = 8;
                 break;
             case TypeEnum.Array:
                 classRef = FindOrAddType(propType);
@@ -466,8 +469,9 @@ public class EbxWriter : BaseEbxWriter
 
         // TODO: classes seem to not use the in memory offset from the typeinfo
         // set to 0 and hope that not that many errors occur
-        AddField(objField.Name,
-            (uint)Utils.Utils.HashString(objField.Name),
+        string fieldName = objField.GetName();
+        AddField(fieldName,
+            (uint)Utils.Utils.HashString(fieldName),
             fieldMeta.Flags,
             classRef,
             typeDesc.Size,
@@ -556,7 +560,7 @@ public class EbxWriter : BaseEbxWriter
         }
     }
 
-    private int AddType(string name, uint nameHash, int fieldIndex, byte fieldCount, byte alignment, ushort typeFlags,
+    private int AddType(string name, uint nameHash, int fieldIndex, ushort fieldCount, byte alignment, ushort typeFlags,
         ushort size, ushort secondSize)
     {
         EbxTypeDescriptor typeDesc = new()
@@ -665,7 +669,7 @@ public class EbxWriter : BaseEbxWriter
             }
             case TypeEnum.FileRef:
             {
-                writer.WriteUInt32(AddString((FileRef)((IPrimitive)ebxObj).ToActualType()));
+                writer.WriteUInt64(AddString((FileRef)((IPrimitive)ebxObj).ToActualType()));
                 break;
             }
             case TypeEnum.CString:
