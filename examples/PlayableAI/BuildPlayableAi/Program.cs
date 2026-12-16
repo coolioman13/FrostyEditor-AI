@@ -778,10 +778,10 @@ internal static class Program
         var bf = donorBuffApp.Fields.DeepClone().AsObject();
         bf["Buff"] = ExtPtr(buffAssetName);
         bf["ApplyOnWeaponFire"] = true;
-        // All vanilla launch-jump weapons (rpz, deliverychomperjump, racegoatjump, karatehighjump, etc.)
-        // leave ApplyOnCollision/ApplyOnShockwave = true; polymorphs match cornleap/potatomelee (false).
-        bf["ApplyOnCollision"] = !stripProjectiles;
-        bf["ApplyOnShockwave"] = !stripProjectiles;
+        // All vanilla ApplyOnWeaponFire weapons (rpz, deliverychomperjump, racegoatjump, karatehighjump, warp, etc.)
+        // leave ApplyOnCollision/ApplyOnShockwave = true and place BuffApplicatorComponentData BEFORE any EntityData.
+        bf["ApplyOnCollision"] = true;
+        bf["ApplyOnShockwave"] = true;
         var baInst = new DynamicEbxInstance
         {
             Id = newId,
@@ -791,7 +791,9 @@ internal static class Program
             Fields = bf
         };
         doc.Instances.Add(baInst);
-        comps.Add(IntPtr(newId));
+        // 0/90 vanilla ApplyOnWeaponFire weapons place BuffApplicatorComponentData after a non-ComponentData EntityData.
+        // Insert at index 0 so Frostbite always instantiates it within the component prefix (fixes polymorphs, discojump, etc.).
+        comps.Insert(0, IntPtr(newId));
 
         // Update runtime component counts (SpecialMode = client+server, BuffApplicator = server-only matching rpz & karatehighjump)
         int cCnt = AsInt(wd.Fields["ClientRuntimeComponentCount"]) - removedSm;
@@ -814,12 +816,15 @@ internal static class Program
         wd.Fields["AllowSwitchingToWeaponReloading"] = false;
         wd.Fields["IsManualSelectionAllowed"] = true;
         wd.Fields["WeaponFiringEnabled"] = true;
+        if (wd.Fields.ContainsKey("GroundWeapon")) wd.Fields["GroundWeapon"] = false;
+        if (wd.Fields.ContainsKey("RootedWeapon")) wd.Fields["RootedWeapon"] = false;
 
         var wf = doc.Instances.FirstOrDefault(i => i.TypeName == "PVZWeaponFiringData");
         if (wf != null)
         {
-            wf.Fields["DeployTime"] = 0.1f;
+            wf.Fields["DeployTime"] = stripProjectiles ? 0.05f : 0.1f;
             wf.Fields["ReactivateCooldownTime"] = 0.0f;
+            if (wf.Fields.ContainsKey("StopWhenFiredTime")) wf.Fields["StopWhenFiredTime"] = 0.0f;
         }
 
         var ff = doc.Instances.FirstOrDefault(i => i.TypeName == "FiringFunctionData");
@@ -827,6 +832,9 @@ internal static class Program
         {
             if (stripProjectiles && ff.Fields["Projectiles"] is JsonArray pa)
                 pa.Clear();
+            // All working vanilla pCnt=0 ApplyOnWeaponFire weapons use SpawnDelay = 0.
+            if (ff.Fields["Shot"] is JsonObject sh)
+                sh["SpawnDelay"] = 0.0f;
             var fl = ff.Fields["FireLogic"]!.AsObject();
             fl["ReloadTime"] = reloadTime;
             fl["ReloadThreshold"] = 1.0f;
@@ -1299,6 +1307,562 @@ internal static class Program
         Log("Normalized futureimphighjump, roboassaultjetpackjump, karatehighjump, and zensenseihighjump (stripped RPZ SpecialMode, SkipDeploy/SkipFire=false, cooldowns=3.5-4s).");
     }
 
+    private static bool StripSpecialModeComponents(DynamicEbxDocument doc, DynamicEbxInstance wd, bool onlyEmptyId = false)
+    {
+        var root = doc.Instances[0];
+        var smInsts = doc.Instances
+            .Where(i => i.TypeName == "SpecialModeWeaponComponentData" &&
+                (!onlyEmptyId || string.IsNullOrEmpty(i.Fields["ID"]?.GetValue<string>())))
+            .Select(i => i.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (smInsts.Count == 0) return false;
+        var comps = wd.Fields["Components"]!.AsArray();
+        int removed = 0;
+        for (int i = comps.Count - 1; i >= 0; i--)
+        {
+            if (comps[i] is JsonObject o && o["id"] != null && smInsts.Contains(o["id"]!.GetValue<string>()))
+            {
+                comps.RemoveAt(i);
+                removed++;
+            }
+        }
+        foreach (var connKey in new[] { "EventConnections", "PropertyConnections", "LinkConnections" })
+        {
+            if (root.Fields[connKey] is JsonArray ecs)
+            {
+                for (int i = ecs.Count - 1; i >= 0; i--)
+                {
+                    var ec = ecs[i]?.AsObject();
+                    string? sId = ec?["Source"]?["id"]?.GetValue<string>();
+                    string? tId = ec?["Target"]?["id"]?.GetValue<string>();
+                    if ((sId != null && smInsts.Contains(sId)) || (tId != null && smInsts.Contains(tId)))
+                        ecs.RemoveAt(i);
+                }
+            }
+        }
+        if (removed > 0)
+        {
+            wd.Fields["ClientRuntimeComponentCount"] = Math.Max(0, AsInt(wd.Fields["ClientRuntimeComponentCount"]) - removed);
+            wd.Fields["ServerRuntimeComponentCount"] = Math.Max(0, AsInt(wd.Fields["ServerRuntimeComponentCount"]) - removed);
+            return true;
+        }
+        return false;
+    }
+
+    private static void SaveWsbBuff(string buffName, DynamicEbxDocument doc)
+    {
+        SaveAddedDoc(buffName, doc, WsbBundle);
+        s_wsbNrAdds.Add((doc.PartitionGuid, doc.PrimaryInstanceGuid));
+    }
+
+    private static void RemoveBuffEffectsByType(DynamicEbxDocument bDoc, params string[] dropTypes)
+    {
+        var dropSet = new HashSet<string>(dropTypes, StringComparer.OrdinalIgnoreCase);
+        var dropIds = bDoc.Instances.Where(i => dropSet.Contains(i.TypeName)).Select(i => i.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (dropIds.Count == 0) return;
+        if (bDoc.Instances[0].Fields["BuffEffects"] is JsonArray arr)
+        {
+            for (int i = arr.Count - 1; i >= 0; i--)
+                if (arr[i] is JsonObject o && o["id"] != null && dropIds.Contains(o["id"]!.GetValue<string>()))
+                    arr.RemoveAt(i);
+        }
+    }
+
+    private static void SetUnlockConfig(string unlockPath, int? magCap = null, int? magCount = null, bool? switchToPrimary = null, string? bpbOverride = null)
+    {
+        string low = unlockPath.ToLowerInvariant();
+        EnsureEbxInBundle(low, CsbBundle);
+        var ud = s_ws.LoadEbxDocument(low, fromVanillaOnly: false);
+        var uf = ud.Instances[0].Fields;
+        uf["AutoAvailable"] = true;
+        uf["AvailableForPlayer"] = "UnlockAvailability_All";
+        if (!string.IsNullOrEmpty(bpbOverride) && uf["WeaponBlueprintBundleReference"] is JsonObject bpbRef)
+            bpbRef["Name"] = bpbOverride;
+        if (uf["WeaponData"] is JsonObject uwd)
+        {
+            if (magCap.HasValue) uwd["MagCapacity"] = magCap.Value;
+            if (magCount.HasValue) uwd["MagCount"] = magCount.Value;
+            if (switchToPrimary.HasValue) uwd["SwitchToPrimaryWhenOutOfAmmo"] = switchToPrimary.Value;
+        }
+        s_ws.SaveEbxDocument(low, ud, isAdded: false, checkpoint: false);
+    }
+
+    private static void ConfigureFireBuffWeapon(string weaponBp, string unlockPath, string buffPath, float reloadTime, bool stripSm = true, bool addSecondBa = false, bool keepExistingBa = false)
+    {
+        string low = weaponBp.ToLowerInvariant();
+        var doc = s_ws.LoadEbxDocument(low, fromVanillaOnly: true);
+        var wd = doc.Instances.First(i => i.TypeName.EndsWith("WeaponData") && i.Fields.ContainsKey("Components"));
+        if (stripSm) StripSpecialModeComponents(doc, wd);
+
+        var comps = wd.Fields["Components"]!.AsArray();
+        var activeIds = comps.Select(c => c?["id"]?.GetValue<string>() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var existingBa = doc.Instances.FirstOrDefault(i => activeIds.Contains(i.Id) && i.TypeName == "BuffApplicatorComponentData");
+
+        if (existingBa != null && !addSecondBa)
+        {
+            existingBa.Fields["Buff"] = ExtPtr(buffPath);
+            existingBa.Fields["ApplyOnWeaponFire"] = true;
+            existingBa.Fields["ApplyOnWeaponFireOnlyWhileBuffActive"] = false;
+            existingBa.Fields["ApplyOnWeaponFireAutomatic"] = false;
+            existingBa.Fields["ApplyOnWeaponActive"] = false;
+            existingBa.Fields["ApplyOnWeaponCharging"] = false;
+            existingBa.Fields["ApplyOnWeaponPriming"] = false;
+            existingBa.Fields["RefreshOnWeaponActive"] = false;
+            existingBa.Fields["KillOnOutOfAmmo"] = false;
+            existingBa.Fields["KillOnMeleeAttackerDiedToVictim"] = false;
+            existingBa.Fields["KillOnMeleeAttackerDied"] = false;
+            existingBa.Fields["KillOnMeleeVictimDefended"] = false;
+            existingBa.Fields["KillOnMeleeDefended"] = false;
+            existingBa.Fields["KillOnMeleeAttackEndedToVictim"] = false;
+            existingBa.Fields["KillOnMeleeRecoveryStarted"] = false;
+            existingBa.Fields["KillOnMeleeRecoveryFinished"] = false;
+            existingBa.Fields["ApplyOnCollision"] = true;
+            existingBa.Fields["ApplyOnShockwave"] = true;
+        }
+        else
+        {
+            var donorBa = s_donorRpz.Instances.First(i => i.TypeName == "BuffApplicatorComponentData");
+            CopyTypeClosure(doc, s_donorRpz, "BuffApplicatorComponentData");
+            string newId = NextSeqId(doc);
+            var bf = donorBa.Fields.DeepClone().AsObject();
+            bf["Buff"] = ExtPtr(buffPath);
+            bf["ApplyOnWeaponFire"] = true;
+            bf["ApplyOnWeaponActive"] = false;
+            bf["ApplyOnCollision"] = true;
+            bf["ApplyOnShockwave"] = true;
+            doc.Instances.Add(new DynamicEbxInstance
+            {
+                Id = newId, ExportedGuid = Guid.Parse(newId), IsExported = false,
+                TypeName = "BuffApplicatorComponentData", Fields = bf
+            });
+            // Insert before any non-ComponentData EntityData (matches 90/90 vanilla ApplyOnWeaponFire weapons;
+            // fixes singularityteleport_weapon where PlayVFXEntityData/SoundEntityData preceded appended components).
+            comps.Insert(0, IntPtr(newId));
+            wd.Fields["ServerRuntimeComponentCount"] = AsInt(wd.Fields["ServerRuntimeComponentCount"]) + 1;
+            if (existingBa != null && keepExistingBa)
+            {
+                existingBa.Fields["ApplyOnWeaponFire"] = true;
+                existingBa.Fields["ApplyOnWeaponActive"] = false;
+            }
+        }
+
+        if (wd.Fields["WeaponStates"] is JsonArray wsArr && wsArr.Count > 0 && wsArr[0] is JsonObject ws0)
+        {
+            ws0["SkipDeployAnimation"] = false;
+            ws0["SkipFireAnimation"] = false;
+        }
+        wd.Fields["WeaponFiringEnabled"] = true;
+        wd.Fields["IsManualSelectionAllowed"] = true;
+        wd.Fields["SwitchToPrimaryWhenOutOfAmmo"] = true;
+        wd.Fields["WaitForFireBeforeSwitchToPrimaryWhenOutOfAmmo"] = true;
+        wd.Fields["FireAndSwitchBackToPrevSupported"] = true;
+        wd.Fields["AllowSwitchingToWeaponOutOfAmmo"] = false;
+        wd.Fields["AllowSwitchingToWeaponReloading"] = false;
+        if (wd.Fields.ContainsKey("GroundWeapon")) wd.Fields["GroundWeapon"] = false;
+        if (wd.Fields.ContainsKey("RootedWeapon")) wd.Fields["RootedWeapon"] = false;
+
+        var wf = doc.Instances.FirstOrDefault(i => i.TypeName == "PVZWeaponFiringData");
+        if (wf != null)
+        {
+            wf.Fields["DeployTime"] = 0.05f;
+            wf.Fields["ReactivateCooldownTime"] = 0.0f;
+            if (wf.Fields.ContainsKey("StopWhenFiredTime")) wf.Fields["StopWhenFiredTime"] = 0.0f;
+        }
+        var ff = doc.Instances.FirstOrDefault(i => i.TypeName == "FiringFunctionData");
+        if (ff != null)
+        {
+            if (ff.Fields["Shot"] is JsonObject sh)
+                sh["SpawnDelay"] = 0.0f;
+            var fl = ff.Fields["FireLogic"]!.AsObject();
+            fl["FireLogicType"] = "fltSingleFire";
+            fl["ReloadType"] = "rtSingleBullet";
+            fl["ReloadTime"] = reloadTime;
+            fl["ReloadThreshold"] = 1.0f;
+            fl["PreFireDelay"] = 0.0f;
+            fl["RateOfFire"] = Math.Max(AsFloat(fl["RateOfFire"], 300f), 300f);
+            fl["AlwaysAutoReload"] = true;
+            fl["ForceReloadActionOnFireTrigger"] = true;
+            var am = ff.Fields["Ammo"]!.AsObject();
+            am["MagazineCapacity"] = 1;
+            am["InitialNumberOfMagazines"] = -1;
+            am["NumberOfMagazines"] = -1;
+            am["AutoReplenishMagazine"] = false;
+        }
+
+        s_ws.SaveEbxDocument(low, doc, isAdded: false, checkpoint: false);
+        s_alreadyTouchedWeapons.Add(low);
+        SetUnlockConfig(unlockPath, magCap: 1, magCount: -1, switchToPrimary: true);
+    }
+
+    private static void PatchBrokenAiAbilities()
+    {
+        // 1. Super Goatify -> repoint unlock from hollow gathersun dummy weapon to Rose's Psychedelic Goatify!
+        // Protect vanilla goatpsychedelic_weapon from ever being mutated by PatchAiWeapon.
+        s_alreadyTouchedWeapons.Add("gameplay/weapons/rose/goat/goat_psychedelic/goatpsychedelic_weapon");
+        SetUnlockConfig(
+            "gameplay/weapons/ai/plant/ai_sunflowerqueen/goattransform/u_hypnosunflowerqueen_supergoatify",
+            magCap: 1, magCount: -1, switchToPrimary: true,
+            bpbOverride: "weapons/goatpsychedelic_weapon_bpb");
+
+        // 2. Gather Sun (now exclusive owner of sunflowerqueen_gathersunweapon_bpb) -> real AoE Sun-Heal Burst!
+        {
+            const string healBuff = "mods/playable_ai/buffs/gathersun_heal";
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/healbelchself_lasergoat", healBuff);
+            bDoc.Instances[0].Fields["BuffRestrictors"] = new JsonArray();
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = 0.0f;
+            ctrl.Fields["Duration"] = 3.0f;
+            ctrl.Fields["MinPowerThreshold"] = 0.0f;
+            ctrl.Fields["MaxPowerThreshold"] = 1.0f;
+            var dot = bDoc.Instances.First(i => i.TypeName == "DamageOverTimeBuffEffectData");
+            dot.Fields["Damage"] = -25.0f; // +300 HP self-heal over 3s (12 ticks)
+            dot.Fields["Period"] = 0.25f;
+            dot.Fields["DamageType"] = "DamageType_Heal";
+            var spr = bDoc.Instances.First(i => i.TypeName == "BuffSpreaderBuffEffectData");
+            spr.Fields["Radius"] = 10.0f;
+            spr.Fields["Period"] = 0.5f;
+            spr.Fields["MinPowerThreshold"] = 0.0f;
+            spr.Fields["MaxPowerThreshold"] = 1.0f;
+            spr.Fields["ApplicationLimit"] = -1;
+            spr.Fields["SpreadOnTrigger"] = false;
+            SaveWsbBuff(healBuff, bDoc);
+            ConfigureFireBuffWeapon(
+                "gameplay/weapons/ai/plant/ai_sunflowerqueen/gathersun/sunflowerqueen_gathersunweapon",
+                "gameplay/weapons/ai/plant/ai_sunflowerqueen/gathersun/u_sunflowerqueen_gathersunweapon",
+                healBuff, reloadTime: 12.0f);
+        }
+
+        // 3. All 5 AI Teleport / Warp abilities (Gnome Time Warp, Super Bean Teleport/Warp Dodge, Baron Bat Warp/Shadow Dodge)
+        // Vanilla AI warps either had 0 BuffApplicators (singularityteleport) or Permanent + SyncWarp=false (superbean/baron).
+        // Clone Scientist's proven player-synced warpmode (Timed + SyncWarp=true) without slot-locking UIContinuousAbility/InputRestrictor.
+        void CreatePlayerWarpBuff(string buffName, float intro, float dur, float distZ, float offY)
+        {
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/warpmode", buffName);
+            RemoveBuffEffectsByType(bDoc, "UIContinuousAbilityBuffEffectData", "InputRestrictorBuffEffectData", "InteractionRestrictorBuffEffectData");
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = intro;
+            ctrl.Fields["Duration"] = dur;
+            var warp = bDoc.Instances.First(i => i.TypeName == "WarpBuffEffectData");
+            warp.Fields["SyncWarp"] = true;
+            warp.Fields["DirectionRelativeToSource"] = false;
+            warp.Fields["Distance"] = new JsonObject { ["x"] = 0f, ["y"] = 0f, ["z"] = distZ };
+            warp.Fields["Offset"] = new JsonObject { ["x"] = 0f, ["y"] = offY, ["z"] = 0f };
+            SaveWsbBuff(buffName, bDoc);
+        }
+        const string warpLongBuff = "mods/playable_ai/buffs/ai_warp_long";
+        const string warpDodgeBuff = "mods/playable_ai/buffs/ai_warp_dodge";
+        CreatePlayerWarpBuff(warpLongBuff, intro: 0.2f, dur: 0.2f, distZ: 22.0f, offY: 1.0f);
+        CreatePlayerWarpBuff(warpDodgeBuff, intro: 0.08f, dur: 0.15f, distZ: 14.0f, offY: 0.5f);
+
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/gnome/gnomesingularityteleport/singularityteleport_weapon", "gameplay/weapons/ai/gnome/gnomesingularityteleport/u_singularityteleport", warpLongBuff, reloadTime: 7.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/plant/superbean/teleport/laserbean_teleport_weapon", "gameplay/weapons/ai/plant/superbean/teleport/u_superbean_teleport", warpLongBuff, reloadTime: 7.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/zombie/gravedigger/batwarp/ai_batwarp_weapon", "gameplay/weapons/ai/zombie/gravedigger/batwarp/u_ai_batwarp", warpLongBuff, reloadTime: 7.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/plant/superbean/warpdodge/superbean_dodgewarp_weapon", "gameplay/weapons/ai/plant/superbean/warpdodge/u_superbean_warpdodge", warpDodgeBuff, reloadTime: 5.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/zombie/gravedigger/hitwarpdodge/ai_hitwarpdodge", "gameplay/weapons/ai/zombie/gravedigger/hitwarpdodge/u_ai_hitwarpdodge", warpDodgeBuff, reloadTime: 5.0f);
+
+        // 4. Hollow Giga-Torchwood Trample -> real Sprint + Knockback + 100-damage Trample charge (works on Giga-Torchwood & Imitater)
+        {
+            const string trampleBuff = "mods/playable_ai/buffs/gigatorchwood_trample";
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/berzerkersprinttacklemode", trampleBuff);
+            RemoveBuffEffectsByType(bDoc, "SpecialModeBuffEffectData", "UIContinuousAbilityBuffEffectData", "InputRestrictorBuffEffectData", "InteractionRestrictorBuffEffectData");
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = 0.15f;
+            ctrl.Fields["Duration"] = 0.65f;
+            var spr = bDoc.Instances.First(i => i.TypeName == "SprintBuffEffectData");
+            spr.Fields["SprintSpeed"] = 45.0f;
+            spr.Fields["TimeAtMaxSpeed"] = 0.55f;
+            spr.Fields["TimeInBleedOff"] = 0.25f;
+            spr.Fields["PrimingTime"] = 0.05f;
+            var bld = bDoc.Instances.First(i => i.TypeName == "BulldozerTrapezoidAuraBuffEffectData");
+            bld.Fields["Damage"] = 100.0f;
+            bld.Fields["Length"] = 4.0f;
+            bld.Fields["NearWidth"] = 3.5f;
+            bld.Fields["FarWidth"] = 3.5f;
+            bld.Fields["MinPowerThreshold"] = 0.0f;
+            bld.Fields["MaxPowerThreshold"] = 1.0f;
+            var bst = bDoc.Instances.First(i => i.TypeName == "BuffSpreaderTrapezoidBuffEffectData");
+            bst.Fields["Length"] = 4.0f;
+            bst.Fields["NearWidth"] = 3.5f;
+            bst.Fields["FarWidth"] = 3.5f;
+            bst.Fields["MinPowerThreshold"] = 0.0f;
+            bst.Fields["MaxPowerThreshold"] = 1.0f;
+            foreach (var i in bDoc.Instances.Where(x => x.TypeName is "IgnoreCharacterCollisionBuffEffectData" or "VFXBuffEffectData"))
+                i.Fields["MinPowerThreshold"] = 0.0f;
+            SaveWsbBuff(trampleBuff, bDoc);
+            ConfigureFireBuffWeapon(
+                "gameplay/weapons/ai/plant/gigatorchwood/gigatorchwoodtrample/gigatorchwoodtrampleweapon",
+                "gameplay/weapons/ai/plant/gigatorchwood/gigatorchwoodtrample/u_gigatorchwood_trample",
+                trampleBuff, reloadTime: 10.0f);
+        }
+
+        // 5. Gnome Shield (Giga Gnome & Gnome King) + Future Bean Shield secondary armor (for Imitater + Super Bean)
+        // Vanilla shieldmodesuperbean has empty BuffEffects and only activates a shield on aiplant_superbean.
+        {
+            const string gnomeShieldBuff = "mods/playable_ai/buffs/gnome_singularity_armor";
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/torchwood_barkamor_mode", gnomeShieldBuff);
+            bDoc.Instances[0].Fields["BuffRestrictors"] = new JsonArray();
+            RemoveBuffEffectsByType(bDoc, "ResetAbilityBuffEffectData", "UIContinuousAbilityBuffEffectData");
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = 0.15f;
+            ctrl.Fields["Duration"] = 10.0f;
+            var arm = bDoc.Instances.First(i => i.TypeName == "ArmorBuffEffectData");
+            arm.Fields["MinPowerMultiplier"] = 0.35f;
+            arm.Fields["MaxPowerMultiplier"] = 0.35f; // 65% damage reduction
+            var spd = bDoc.Instances.First(i => i.TypeName == "MovementSpeedBuffEffectData");
+            spd.Fields["MinPowerMultiplier"] = 1.15f;
+            spd.Fields["MaxPowerMultiplier"] = 1.15f;
+            // Add Singularity AoE damage spreader + violet/gold shader glow
+            var donorSing = s_ws.LoadEbxDocument("gameplay/weapons/ai/gnome/singularitybase", fromVanillaOnly: true);
+            var dSpr = donorSing.Instances.First(i => i.TypeName == "BuffSpreaderBuffEffectData");
+            CopyTypeClosure(bDoc, donorSing, "BuffSpreaderBuffEffectData");
+            Guid sprGuid = DGuid("ig:" + gnomeShieldBuff + ":spreader");
+            var sprFields = dSpr.Fields.DeepClone().AsObject();
+            sprFields["Buff"] = ExtPtr("gameplay/weapons/ai/gnome/singularitydamage");
+            sprFields["Radius"] = 5.5f;
+            sprFields["Period"] = 0.4f;
+            sprFields["MinPowerThreshold"] = 0.0f;
+            sprFields["MaxPowerThreshold"] = 1.0f;
+            bDoc.Instances.Add(new DynamicEbxInstance { Id = sprGuid.ToString(), ExportedGuid = sprGuid, IsExported = true, TypeName = "BuffSpreaderBuffEffectData", Fields = sprFields });
+            var donorTint = s_ws.LoadEbxDocument("gameplay/weapons/common/buffs/supergoatify_colortint", fromVanillaOnly: true);
+            CopyTypeClosure(bDoc, donorTint, "ShaderBuffEffectData");
+            CopyTypeClosure(bDoc, donorTint, "BuffPowerShaderBuffEffectData");
+            Guid shGuid = DGuid("ig:" + gnomeShieldBuff + ":shader");
+            var shFields = donorTint.Instances.First(i => i.TypeName == "ShaderBuffEffectData").Fields.DeepClone().AsObject();
+            shFields["Value"] = new JsonObject { ["x"] = 1.6f, ["y"] = 0.7f, ["z"] = 2.0f, ["w"] = 0f };
+            bDoc.Instances.Add(new DynamicEbxInstance { Id = shGuid.ToString(), ExportedGuid = shGuid, IsExported = true, TypeName = "ShaderBuffEffectData", Fields = shFields });
+            Guid bpGuid = DGuid("ig:" + gnomeShieldBuff + ":bpshader");
+            var bpFields = donorTint.Instances.First(i => i.TypeName == "BuffPowerShaderBuffEffectData").Fields.DeepClone().AsObject();
+            bDoc.Instances.Add(new DynamicEbxInstance { Id = bpGuid.ToString(), ExportedGuid = bpGuid, IsExported = true, TypeName = "BuffPowerShaderBuffEffectData", Fields = bpFields });
+            var effArr = bDoc.Instances[0].Fields["BuffEffects"]!.AsArray();
+            effArr.Add(IntPtr(sprGuid.ToString()));
+            effArr.Add(IntPtr(shGuid.ToString()));
+            effArr.Add(IntPtr(bpGuid.ToString()));
+            SaveWsbBuff(gnomeShieldBuff, bDoc);
+            ConfigureFireBuffWeapon(
+                "gameplay/weapons/ai/gnome/gnomesingularityshield/singularityshield_weapon",
+                "gameplay/weapons/ai/gnome/gnomesingularityshield/u_singularityshield",
+                gnomeShieldBuff, reloadTime: 16.0f);
+
+            // Secondary 50% armor buff on Future Bean Shield & Chili Shield so Imitater (without Super Bean's shield component) also gets 10s of 50% armor
+            const string shieldArmorBuff = "mods/playable_ai/buffs/ai_shield_armor";
+            var aDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/torchwood_barkamor_mode", shieldArmorBuff);
+            aDoc.Instances[0].Fields["BuffRestrictors"] = new JsonArray();
+            RemoveBuffEffectsByType(aDoc, "ResetAbilityBuffEffectData", "UIContinuousAbilityBuffEffectData");
+            var aCtrl = aDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            aCtrl.Fields["IntroTime"] = 0.1f;
+            aCtrl.Fields["Duration"] = 10.0f;
+            var aArm = aDoc.Instances.First(i => i.TypeName == "ArmorBuffEffectData");
+            aArm.Fields["MinPowerMultiplier"] = 0.5f;
+            aArm.Fields["MaxPowerMultiplier"] = 0.5f;
+            var aSpd = aDoc.Instances.First(i => i.TypeName == "MovementSpeedBuffEffectData");
+            aSpd.Fields["MinPowerMultiplier"] = 1.0f;
+            aSpd.Fields["MaxPowerMultiplier"] = 1.0f;
+            SaveWsbBuff(shieldArmorBuff, aDoc);
+            ConfigureFireBuffWeapon("gameplay/weapons/ai/plant/superbean/futureshield/futureshield_weapon", "gameplay/weapons/ai/plant/superbean/futureshield/u_futureshield", shieldArmorBuff, reloadTime: 14.0f, addSecondBa: true, keepExistingBa: true);
+            ConfigureFireBuffWeapon("gameplay/weapons/ai/plant/superbean/futureshield/futureshieldchili_weapon", "gameplay/weapons/ai/plant/superbean/futureshield/u_futureshieldchili", shieldArmorBuff, reloadTime: 14.0f, addSecondBa: true, keepExistingBa: true);
+        }
+
+        // 6. All 3 Spinning Whirlwind abilities (Disco Whirlwind, Inferno Whirlwind, Karate Hurricane Kick)
+        // Vanilla AI whirlwinds used ApplyOnWeaponActive + mag=1 + Permanent(Intro=1.5s) + RCD=45s -> self-canceled immediately!
+        // Rebuild on Super Brainz's proven ApplyOnWeaponFire Timed whirlwind pattern.
+        void CreateTimedWhirlwindBuff(string buffName, string knockbackBuff, float auraDmg, bool addFireBurn)
+        {
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/superwhirlwindmode", buffName);
+            bDoc.Instances[0].Fields["BuffRestrictors"] = new JsonArray();
+            RemoveBuffEffectsByType(bDoc, "UIContinuousAbilityBuffEffectData", "ResetAbilityBuffEffectData", "InputRestrictorBuffEffectData", "InteractionRestrictorBuffEffectData", "SpecialModeBuffEffectData");
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = 0.2f;
+            ctrl.Fields["Duration"] = 3.5f;
+            ctrl.Fields["OutroTime"] = 0.2f;
+            ctrl.Fields["MinPowerThreshold"] = 0.0f;
+            ctrl.Fields["MaxPowerThreshold"] = 1.0f;
+            var arm = bDoc.Instances.First(i => i.TypeName == "ArmorBuffEffectData");
+            arm.Fields["MinPowerMultiplier"] = 0.5f;
+            arm.Fields["MaxPowerMultiplier"] = 0.5f;
+            var spd = bDoc.Instances.First(i => i.TypeName == "MovementSpeedBuffEffectData");
+            spd.Fields["MinPowerMultiplier"] = 1.0f;
+            spd.Fields["MaxPowerMultiplier"] = 1.35f;
+            var bld = bDoc.Instances.First(i => i.TypeName == "BulldozerAuraBuffEffectData");
+            bld.Fields["Damage"] = auraDmg;
+            bld.Fields["Period"] = 0.2f;
+            bld.Fields["Radius"] = 2.8f;
+            bld.Fields["FieldOfView"] = 360.0f;
+            bld.Fields["MinPowerThreshold"] = 0.0f;
+            bld.Fields["MaxPowerThreshold"] = 1.0f;
+            bld.Fields["WeaponUnlock"] = null;
+            var spr = bDoc.Instances.First(i => i.TypeName == "BuffSpreaderBuffEffectData");
+            spr.Fields["Buff"] = ExtPtr(knockbackBuff);
+            spr.Fields["Radius"] = 2.8f;
+            spr.Fields["Period"] = 0.25f;
+            spr.Fields["MinPowerThreshold"] = 0.0f;
+            spr.Fields["MaxPowerThreshold"] = 1.0f;
+            if (addFireBurn)
+            {
+                Guid fireGuid = DGuid("ig:" + buffName + ":fire");
+                var fFields = spr.Fields.DeepClone().AsObject();
+                fFields["Buff"] = ExtPtr("gameplay/weapons/common/buffs/firepeashooter");
+                bDoc.Instances.Add(new DynamicEbxInstance { Id = fireGuid.ToString(), ExportedGuid = fireGuid, IsExported = true, TypeName = "BuffSpreaderBuffEffectData", Fields = fFields });
+                bDoc.Instances[0].Fields["BuffEffects"]!.AsArray().Add(IntPtr(fireGuid.ToString()));
+            }
+            SaveWsbBuff(buffName, bDoc);
+        }
+        const string discoWwBuff = "mods/playable_ai/buffs/disco_whirlwind_timed";
+        const string discoInfWwBuff = "mods/playable_ai/buffs/disco_whirlwind_inferno_timed";
+        const string karateKickBuff = "mods/playable_ai/buffs/karate_hurricanekick_timed";
+        CreateTimedWhirlwindBuff(discoWwBuff, "gameplay/weapons/common/buffs/discowhirlwindknockback", 12f, addFireBurn: false);
+        CreateTimedWhirlwindBuff(discoInfWwBuff, "gameplay/weapons/common/buffs/discowhirlwindknockback", 14f, addFireBurn: true);
+        CreateTimedWhirlwindBuff(karateKickBuff, "gameplay/weapons/common/buffs/karateknockback", 10f, addFireBurn: false);
+
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/aidiscowhirlwind", "gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/u_aidiscowhirlwind", discoWwBuff, reloadTime: 14.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/aidiscowhirlwindinferno", "gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/u_aidiscowhirlwindinferno", discoInfWwBuff, reloadTime: 14.0f);
+        ConfigureFireBuffWeapon("gameplay/weapons/ai/zombie/karateminion/hurricanekick/hurricanekick_weapon", "gameplay/weapons/ai/zombie/karateminion/hurricanekick/u_hurricanekick", karateKickBuff, reloadTime: 12.0f);
+
+        // 7. Super Chili Bean Cape Twirl -> vanilla applied hostile-only superbeancapetwirl directly to owner with no projectile!
+        // Rebuild on potatomelee's proven Timed BuffSpreader AoE pattern + fire burn.
+        {
+            const string chiliTwirlBuff = "mods/playable_ai/buffs/chilibean_capetwirl_aoe";
+            var bDoc = CloneVanillaDoc("gameplay/weapons/common/buffs/potatomelee", chiliTwirlBuff);
+            var ctrl = bDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            ctrl.Fields["IntroTime"] = 0.1f;
+            ctrl.Fields["Duration"] = 0.6f;
+            var spr = bDoc.Instances.First(i => i.TypeName == "BuffSpreaderBuffEffectData");
+            spr.Fields["Buff"] = ExtPtr("gameplay/weapons/common/buffs/superbeancapetwirl");
+            spr.Fields["Radius"] = 6.5f;
+            spr.Fields["Period"] = 0.25f;
+            Guid fireGuid = DGuid("ig:" + chiliTwirlBuff + ":fire");
+            var fFields = spr.Fields.DeepClone().AsObject();
+            fFields["Buff"] = ExtPtr("gameplay/weapons/common/buffs/firepeashooter");
+            bDoc.Instances.Add(new DynamicEbxInstance { Id = fireGuid.ToString(), ExportedGuid = fireGuid, IsExported = true, TypeName = "BuffSpreaderBuffEffectData", Fields = fFields });
+            // Keep general twirl VFX, remove RightHand-bone VFX
+            var dropVfx = bDoc.Instances.Where(i => i.TypeName == "VFXBuffEffectData" && i.Fields["Bone"]?.ToString() == "GameplayBones_RightHand").Select(i => i.Id).ToHashSet();
+            var effArr = bDoc.Instances[0].Fields["BuffEffects"]!.AsArray();
+            for (int i = effArr.Count - 1; i >= 0; i--)
+                if (effArr[i] is JsonObject o && o["id"] != null && dropVfx.Contains(o["id"]!.GetValue<string>()))
+                    effArr.RemoveAt(i);
+            effArr.Add(IntPtr(fireGuid.ToString()));
+            SaveWsbBuff(chiliTwirlBuff, bDoc);
+            ConfigureFireBuffWeapon("gameplay/weapons/ai/plant/superbean/capetwirl/capetwirlchili_weapon", "gameplay/weapons/ai/plant/superbean/capetwirl/u_superchilibean_capetwirl", chiliTwirlBuff, reloadTime: 5.0f);
+            // Fix vanilla Plant team bug on capetwirlchili_weapon (Team1 = Zombie -> Team2 = Plant)
+            var cwDoc = s_ws.LoadEbxDocument("gameplay/weapons/ai/plant/superbean/capetwirl/capetwirlchili_weapon", fromVanillaOnly: false);
+            bool cwChanged = false;
+            foreach (var tc in cwDoc.Instances.Where(i => i.TypeName == "TeamComponentData"))
+            {
+                tc.Fields["TeamId"] = "Team2";
+                cwChanged = true;
+            }
+            if (cwChanged) s_ws.SaveEbxDocument("gameplay/weapons/ai/plant/superbean/capetwirl/capetwirlchili_weapon", cwDoc, isAdded: false, checkpoint: false);
+        }
+
+        // 8. All 6 Boss Summons (Sunflower Aid, Hypno-Shroom Aid, Backup Dancers, Summon Vampires, Summon Pirates, Zen Decoy)
+        // All 6 ALREADY have valid PVZCharacterProjectileEntityData with Soldier + Template + SoldierCount=3,
+        // but failed outside Ops waves because ManagedByWaveSpawner=true and TimeToLive=0!
+        var summonProjs = new[]
+        {
+            "gameplay/weapons/ai/plant/ai_sunflowerqueen/sunfloweraid/sunfloweraid_projectile",
+            "gameplay/weapons/ai/plant/ai_sunflowerqueen/sunfloweraid/hypnoshroomaid_projectile",
+            "gameplay/weapons/ai/zombie/discozombie/ai_disco_backupdancers/ai_disco_backupdancers_projectile",
+            "gameplay/weapons/ai/zombie/gravemancer/gravemancersummon/gravemancersummon_projectile",
+            "gameplay/weapons/ai/zombie/pirategargantuar/summonpirates/summonpirates_projectile",
+            "gameplay/weapons/ai/zombie/zensensei/decoycopy/decoycopy_projectile"
+        };
+        foreach (var sp in summonProjs)
+        {
+            var pDoc = s_ws.LoadEbxDocument(sp, fromVanillaOnly: true);
+            foreach (var cp in pDoc.Instances.Where(i => i.TypeName == "PVZCharacterProjectileEntityData"))
+            {
+                cp.Fields["ManagedByWaveSpawner"] = false;
+                cp.Fields["TimeToLive"] = 45.0f;
+                cp.Fields["MaxCount"] = 3;
+                cp.Fields["MaxCountCoolDownTime"] = 20.0f;
+            }
+            s_ws.SaveEbxDocument(sp, pDoc, isAdded: false, checkpoint: false);
+        }
+
+        // 9. Laser Goat Heal Belch (strip RPZ SpecialMode, cap mag=1, remove 25s RCD, make heal buff immediate)
+        {
+            const string hbBuff = "gameplay/weapons/common/buffs/healbelchself_lasergoat";
+            var hbDoc = s_ws.LoadEbxDocument(hbBuff, fromVanillaOnly: true);
+            var hCtrl = hbDoc.Instances.First(i => i.TypeName == "TimedBuffStateControllerData");
+            hCtrl.Fields["IntroTime"] = 0.0f;
+            hCtrl.Fields["Duration"] = 2.0f;
+            s_ws.SaveEbxDocument(hbBuff, hbDoc, isAdded: false, checkpoint: false);
+            ConfigureFireBuffWeapon("gameplay/weapons/lasergoat/healbelch/lasergoat_weapon_healbelch", "gameplay/weapons/lasergoat/healbelch/u_lasergoat_healbelch", hbBuff, reloadTime: 14.0f);
+        }
+
+        // 10. Spooky Squash Fire Breath -> vanilla applied hostile-only firebreathpumpkinsquash directly to the caster
+        // (rejected by TeamBuffRestrictorData), leaving only tiny 2-damage bullets. Clone volcanobreathtrapezoid so it
+        // scorches enemies in a real fire cone while spreading firebreathpumpkinsquash burn, and lower MinPowerThreshold=0.
+        {
+            const string volBuff = "gameplay/weapons/common/buffs/volcanobreathtrapezoid";
+            var vDoc = s_ws.LoadEbxDocument(volBuff, fromVanillaOnly: true);
+            foreach (var eff in vDoc.Instances.Where(i => i.TypeName is "BulldozerTrapezoidAuraBuffEffectData" or "BuffSpreaderTrapezoidBuffEffectData"))
+            {
+                eff.Fields["MinPowerThreshold"] = 0.0f;
+                eff.Fields["MaxPowerThreshold"] = 1.0f;
+            }
+            s_ws.SaveEbxDocument(volBuff, vDoc, isAdded: false, checkpoint: false);
+
+            const string psBreathBuff = "mods/playable_ai/buffs/pumpkinsquash_firebreath_trapezoid";
+            var pbDoc = CloneVanillaDoc(volBuff, psBreathBuff);
+            foreach (var eff in pbDoc.Instances.Where(i => i.TypeName is "BulldozerTrapezoidAuraBuffEffectData" or "BuffSpreaderTrapezoidBuffEffectData"))
+            {
+                eff.Fields["MinPowerThreshold"] = 0.0f;
+                eff.Fields["MaxPowerThreshold"] = 1.0f;
+            }
+            var pbAura = pbDoc.Instances.First(i => i.TypeName == "BulldozerTrapezoidAuraBuffEffectData");
+            pbAura.Fields["Damage"] = 12.0f;
+            pbAura.Fields["Length"] = 10.0f;
+            pbAura.Fields["WeaponUnlock"] = null;
+            var pbSpr = pbDoc.Instances.First(i => i.TypeName == "BuffSpreaderTrapezoidBuffEffectData");
+            pbSpr.Fields["Buff"] = ExtPtr("gameplay/weapons/common/buffs/firebreathpumpkinsquash");
+            pbSpr.Fields["Length"] = 12.0f;
+            SaveWsbBuff(psBreathBuff, pbDoc);
+
+            const string psWep = "gameplay/weapons/ai/plant/pumpkinsquash/pumpkinsquash_firebreath";
+            var psDoc = s_ws.LoadEbxDocument(psWep, fromVanillaOnly: true);
+            var psWd = psDoc.Instances.First(i => i.TypeName.EndsWith("WeaponData") && i.Fields.ContainsKey("Components"));
+            StripSpecialModeComponents(psDoc, psWd);
+            foreach (var ba in psDoc.Instances.Where(i => i.TypeName == "BuffApplicatorComponentData"))
+            {
+                ba.Fields["Buff"] = ExtPtr(psBreathBuff);
+                ba.Fields["ApplyOnWeaponFireAutomatic"] = true;
+                ba.Fields["ApplyOnWeaponFire"] = true;
+                ba.Fields["KillOnMeleeAttackerDied"] = false;
+            }
+            s_ws.SaveEbxDocument(psWep, psDoc, isAdded: false, checkpoint: false);
+        }
+
+        // 11. Hypno Leech & Hypno Tether -> match TetheredBuffStateControllerData break distance to BuffWeaponData.MaxDistance=25
+        // (vanilla hypnoleechspread snapped at 12m, hypnotether at 20m & AllowOccluded=false) and boost tether damage/duration.
+        {
+            var hlMode = s_ws.LoadEbxDocument("gameplay/weapons/common/buffs/hypnoleechmode", fromVanillaOnly: true);
+            hlMode.Instances.First(i => i.TypeName == "TimedBuffStateControllerData").Fields["Duration"] = 8.0f;
+            s_ws.SaveEbxDocument("gameplay/weapons/common/buffs/hypnoleechmode", hlMode, isAdded: false, checkpoint: false);
+
+            var hlSpr = s_ws.LoadEbxDocument("gameplay/weapons/common/buffs/hypnoleechspread", fromVanillaOnly: true);
+            var hlCtrl = hlSpr.Instances.First(i => i.TypeName == "TetheredBuffStateControllerData");
+            hlCtrl.Fields["FarDistanceThreshold"] = 26.0f;
+            hlCtrl.Fields["CloseDistanceThreshold"] = 26.0f;
+            hlCtrl.Fields["AllowOccluded"] = true;
+            hlSpr.Instances.First(i => i.TypeName == "DamageOverTimeBuffEffectData").Fields["Damage"] = 8.0f;
+            s_ws.SaveEbxDocument("gameplay/weapons/common/buffs/hypnoleechspread", hlSpr, isAdded: false, checkpoint: false);
+
+            var htMode = s_ws.LoadEbxDocument("gameplay/weapons/common/buffs/hypnotethermode", fromVanillaOnly: true);
+            htMode.Instances.First(i => i.TypeName == "TimedBuffStateControllerData").Fields["Duration"] = 10.0f;
+            s_ws.SaveEbxDocument("gameplay/weapons/common/buffs/hypnotethermode", htMode, isAdded: false, checkpoint: false);
+
+            var htSpr = s_ws.LoadEbxDocument("gameplay/weapons/common/buffs/hypnoteatherspread", fromVanillaOnly: true);
+            var htCtrl = htSpr.Instances.First(i => i.TypeName == "TetheredBuffStateControllerData");
+            htCtrl.Fields["FarDistanceThreshold"] = 26.0f;
+            htCtrl.Fields["CloseDistanceThreshold"] = 26.0f;
+            htCtrl.Fields["AllowOccluded"] = true;
+            htSpr.Instances.First(i => i.TypeName == "DamageOverTimeBuffEffectData").Fields["Damage"] = 10.0f;
+            s_ws.SaveEbxDocument("gameplay/weapons/common/buffs/hypnoteatherspread", htSpr, isAdded: false, checkpoint: false);
+        }
+
+        Log("Fixed Super Goatify, Gather Sun, all 5 AI warp/dodge abilities, Giga-Torchwood Trample, Gnome/Future shields, all 3 whirlwinds, Chili Cape Twirl (Team2), all 6 boss summons, Laser Goat Heal Belch, Spooky Squash Fire Breath, and Hypno Leech/Tether!");
+    }
+
     private static void PatchAiWeapon(string unlockPath, bool isPrimary, bool isPlant)
     {
         string low = unlockPath.ToLowerInvariant();
@@ -1308,6 +1872,7 @@ internal static class Program
             low.EndsWith("/u_aigargantuarimp") || low.EndsWith("/u_ai_gigalightningstrike") ||
             low.EndsWith("/u_gigagargantuarchargeslam") || low.EndsWith("/u_gigagargantuarslam") ||
             low.EndsWith("/u_gargantuarjump") || low.EndsWith("/u_ai_allstarjump") || low.EndsWith("/u_discojump") ||
+            low.EndsWith("/u_hypnosunflowerqueen_supergoatify") ||
             low.Contains("u_imitatorspawnweapon_"))
             return;
 
@@ -1318,9 +1883,10 @@ internal static class Program
         if (uf["AutoAvailable"]?.GetValue<bool>() != true) { uf["AutoAvailable"] = true; uChanged = true; }
         if (uf["AvailableForPlayer"]?.GetValue<string>() != "UnlockAvailability_All") { uf["AvailableForPlayer"] = "UnlockAvailability_All"; uChanged = true; }
         var uwd = uf["WeaponData"]?.AsObject();
+        bool isBuffTether = low.EndsWith("/u_hypnoleech") || low.EndsWith("/u_hypnosunflowerqueen_hypnotether");
         if (uwd != null)
         {
-            if (isPrimary)
+            if (isPrimary || isBuffTether)
             {
                 if (uwd["SwitchToPrimaryWhenOutOfAmmo"]?.GetValue<bool>() != false) { uwd["SwitchToPrimaryWhenOutOfAmmo"] = false; uChanged = true; }
             }
@@ -1331,12 +1897,12 @@ internal static class Program
         }
         if (uChanged) s_ws.SaveEbxDocument(low, ud, isAdded: false, checkpoint: false);
 
-        // Keep already-human unselectable special-mode/delivery/dino/cat/lasergoat weapon blueprints untouched
+        // Keep already-human unselectable special-mode/delivery/dino/cat/lasergoat primary weapon blueprints untouched
         string ufn = Path.GetFileName(low);
         if (ufn.StartsWith("u_horn") || ufn.StartsWith("u_dino") || ufn.StartsWith("u_tail") ||
             ufn == "u_pounce" || ufn == "u_cattransformation" || ufn.StartsWith("u_delivery") ||
-            ufn.StartsWith("u_hovergoat_") || ufn.StartsWith("u_lasergoat") || ufn == "u_racegoatjump" ||
-            ufn == "u_improbotdeploywolf")
+            ufn.StartsWith("u_hovergoat_") || ufn == "u_lasergoatgreen_primary" || ufn == "u_lasergoatpurple_primary" ||
+            ufn == "u_racegoatjump")
             return;
 
         string? bpName = FindPrimaryWeaponBpInBpb(low);
@@ -1357,8 +1923,20 @@ internal static class Program
         {
             if (wd.Fields["WeaponFiringEnabled"]?.GetValue<bool>() != true) { wd.Fields["WeaponFiringEnabled"] = true; bpChanged = true; }
             if (wd.Fields["IsManualSelectionAllowed"]?.GetValue<bool>() != true) { wd.Fields["IsManualSelectionAllowed"] = true; bpChanged = true; }
-            if (primaryOnly)
+            if (wd.Fields.TryGetPropertyValue("RootedWeapon", out var rw) && rw?.GetValue<bool>() == true) { wd.Fields["RootedWeapon"] = false; bpChanged = true; }
+            if (wd.TypeName == "LaserPVZCharacterWeaponData" && wd.Fields.TryGetPropertyValue("GroundWeapon", out var gw) && gw?.GetValue<bool>() == true) { wd.Fields["GroundWeapon"] = false; bpChanged = true; }
+            // Strip empty-ID SpecialModeWeaponComponentData (never referenced by a named state) so ANT cannot stall
+            if (wd.Fields.ContainsKey("Components") && StripSpecialModeComponents(doc, wd, onlyEmptyId: true))
+                bpChanged = true;
+            // Never suppress deploy/fire animation on human-controlled AI weapons
+            if (wd.Fields["WeaponStates"] is JsonArray wsArr && wsArr.Count > 0 && wsArr[0] is JsonObject ws0)
             {
+                if (ws0["SkipDeployAnimation"]?.GetValue<bool>() == true) { ws0["SkipDeployAnimation"] = false; bpChanged = true; }
+                if (ws0["SkipFireAnimation"]?.GetValue<bool>() == true) { ws0["SkipFireAnimation"] = false; bpChanged = true; }
+            }
+            if (primaryOnly || isBuffTether)
+            {
+                // BuffWeaponData (hypnoleech / hypnotether) uses ForceQuickSwitch=true and SwitchToPrimaryWhenOutOfAmmo=false (matching vanilla healbeam)
                 if (wd.Fields["SwitchToPrimaryWhenOutOfAmmo"]?.GetValue<bool>() != false) { wd.Fields["SwitchToPrimaryWhenOutOfAmmo"] = false; bpChanged = true; }
             }
             else if (abilityOnly)
@@ -1373,9 +1951,16 @@ internal static class Program
         {
             float dep = AsFloat(wf.Fields["DeployTime"], 0f);
             if (dep > 0.35f) { wf.Fields["DeployTime"] = 0.25f; bpChanged = true; }
+            if (AsFloat(wf.Fields["ReactivateCooldownTime"], 0f) > 0f) { wf.Fields["ReactivateCooldownTime"] = 0.0f; bpChanged = true; }
+            if (wf.Fields.ContainsKey("StopWhenFiredTime") && AsFloat(wf.Fields["StopWhenFiredTime"], 0f) > 0f) { wf.Fields["StopWhenFiredTime"] = 0.0f; bpChanged = true; }
         }
         if (ff != null)
         {
+            if (ff.Fields["Shot"] is JsonObject sh)
+            {
+                float maxDelay = primaryOnly ? 0.2f : 0.25f;
+                if (AsFloat(sh["SpawnDelay"], 0f) > maxDelay) { sh["SpawnDelay"] = maxDelay; bpChanged = true; }
+            }
             var fl = ff.Fields["FireLogic"]?.AsObject();
             var am = ff.Fields["Ammo"]?.AsObject();
             if (fl != null)
@@ -1391,7 +1976,8 @@ internal static class Program
                     if (rel <= 0.1f) { fl["ReloadTime"] = 6.0f; bpChanged = true; }
                     else if (rel > 28f) { fl["ReloadTime"] = 20.0f; bpChanged = true; }
                     fl["ReloadThreshold"] = 1.0f;
-                    fl["ForceReloadActionOnFireTrigger"] = true;
+                    // BuffWeaponData tethers (hypnoleech / hypnotether) keep ForceReloadActionOnFireTrigger = false matching vanilla healbeam
+                    fl["ForceReloadActionOnFireTrigger"] = !isBuffTether;
                     bpChanged = true;
                 }
                 if (AsFloat(fl["PreFireDelay"], 0f) > 0.5f) { fl["PreFireDelay"] = 0.25f; bpChanged = true; }
@@ -1399,22 +1985,63 @@ internal static class Program
             if (am != null && abilityOnly)
             {
                 if (am["AutoReplenishMagazine"]?.GetValue<bool>() == true) { am["AutoReplenishMagazine"] = false; bpChanged = true; }
-                int mag = AsInt(am["MagazineCapacity"], -1);
-                if (mag == -1 && (low.Contains("yetiicestorm") || low.Contains("sasquatchfiredance") || low.Contains("futureshield") || low.Contains("superbean_warpdodge") || low.Contains("superbean_overcharge") || low.Contains("aihealzombie_heal") || low.Contains("lasergoat_healbelch")))
+                void SetAbilMag(int newMag, string? newFireLogic = null)
                 {
-                    am["MagazineCapacity"] = 1;
-                    if (uwd != null) { uwd["MagCapacity"] = 1; s_ws.SaveEbxDocument(low, ud, isAdded: false, checkpoint: false); }
+                    am["MagazineCapacity"] = newMag;
+                    if (!string.IsNullOrEmpty(newFireLogic) && fl != null) fl["FireLogicType"] = newFireLogic;
+                    if (uwd != null) { uwd["MagCapacity"] = newMag; s_ws.SaveEbxDocument(low, ud, isAdded: false, checkpoint: false); }
                     bpChanged = true;
+                }
+                int mag = AsInt(am["MagazineCapacity"], -1);
+                if (low.EndsWith("/u_superbean_overcharge")) SetAbilMag(40);
+                else if (low.EndsWith("/u_superchilibean_overcharge")) SetAbilMag(45);
+                else if (low.EndsWith("/u_gigatorch_volcanobreath") || low.EndsWith("/u_pumpkinsquash_firebreath")) SetAbilMag(25);
+                else if (low.EndsWith("/u_torchwood_inhale")) SetAbilMag(6);
+                else if (low.EndsWith("/u_gnomemushroomorbs_bosshunt")) SetAbilMag(4);
+                else if (low.EndsWith("/u_cannontrippleshot")) SetAbilMag(3);
+                else if (low.EndsWith("/u_hypnosunflowerqueen_vinewhipweapon")) SetAbilMag(2);
+                else if (mag == -1 && !isBuffTether)
+                {
+                    // Cap ALL remaining unlimited-mag abilities (yetikingicestorm, yetiicestorm, sasquatchfiredance,
+                    // sasquatchfireblast, treasureyetiiceblast, vinewhip, weedbash, yetimeleeswipe, goattaunt_1, etc.)
+                    // so they actually fire, switch back to primary, and enter cooldown cleanly!
+                    string? forceSingle = low.EndsWith("/u_sunflowerqueen_vinewhipweapon") || low.EndsWith("/u_ai_sasquatchfireblast") || low.EndsWith("/u_ai_treasureyetiiceblast")
+                        ? "fltSingleFire" : null;
+                    SetAbilMag(1, forceSingle);
                 }
             }
         }
 
-        // Fix UseAITarget on all artillery strikes!
+        // Fix UseAITarget on all artillery strikes & strip Giga-Torchwood Firestorm SpecialMode so it works on Imitater too!
         foreach (var art in doc.Instances.Where(i => i.TypeName == "PvZArtilleryStrikeWeaponData"))
         {
             art.Fields["UseAITarget"] = false;
             art.Fields["MaxStrikeDistance"] = 65.0f;
             bpChanged = true;
+        }
+        if ((bpLow.Contains("firestormstrike") || bpLow.Contains("volcanobreath") || bpLow.Contains("torchwood_inhale") || bpLow.Contains("ai_disco_backupdancers") || bpLow.Contains("gravemancersummon")) && wd != null && StripSpecialModeComponents(doc, wd))
+        {
+            bpChanged = true;
+        }
+
+        // Ensure ai_healzombie_weapon never blocks on empty ObjectDeployWeaponData placement checks
+        if (bpLow.Contains("ai_healzombie_weapon"))
+        {
+            foreach (var od in doc.Instances.Where(i => i.TypeName == "ObjectDeployWeaponData"))
+            {
+                od.Fields["IgnoreDeployCheck"] = true;
+                bpChanged = true;
+            }
+        }
+
+        // Convert hold-and-release AI throwables & single-shot automatic abilities to instant single-fire
+        if (bpLow.Contains("gnomebomblet_weapon") || bpLow.Contains("impulsegrenade_weapon") || bpLow.Contains("ai_yetiiceblast") || bpLow.Contains("yetiiceblast_weapon") || bpLow.Contains("dashpunch_weapon"))
+        {
+            if (ff?.Fields["FireLogic"] is JsonObject fl2 && fl2["FireLogicType"]?.ToString() != "fltSingleFire")
+            {
+                fl2["FireLogicType"] = "fltSingleFire";
+                bpChanged = true;
+            }
         }
 
         // Fix vanilla Plant team bug on Super Chili Bean cape twirl
@@ -1455,23 +2082,39 @@ internal static class Program
             }
         }
         else if (fn == "hypnopulse_weapon") SetRelRof(4.0f, 1000f);
-        else if (fn == "hypnoleech_weapon")
+        else if (fn == "hypnoleech_weapon" || fn == "hypnotether_weapon")
         {
             SetRelRof(10.0f);
             foreach (var bw in doc.Instances.Where(i => i.TypeName == "BuffWeaponData"))
-            { bw.Fields["MaxDistance"] = 22f; bpChanged = true; }
+            { bw.Fields["MaxDistance"] = 25f; bpChanged = true; }
         }
         else if (fn == "weedwhip_weapon") { SetTrapDmg(45f); SetRelRof(0.8f, 120f); }
-        else if (fn == "weedbash_weapon") { SetTrapDmg(65f); SetRelRof(3.0f); }
+        else if (fn == "weedbash_weapon") { SetTrapDmg(65f); SetRelRof(3.5f); }
         else if (fn == "seedspit_weapon") { SetRelRof(1.2f, 220f); }
         else if (fn == "dandelionexplode_weapon") { SetRelRof(4.5f, 60f); }
         else if (fn == "ai_chestslam_weapon") { SetRelRof(1.6f); }
         else if (fn == "potatomelee_weapon") { SetRelRof(0.95f); }
         else if (fn == "zombiemunch") { SetTrapDmg(45f); SetRelRof(0.85f); }
-        else if (fn == "flagmunch") { SetRelRof(0.85f); }
-        else if (fn == "karatechop_weapon") { SetRelRof(0.75f); }
-        else if (fn == "coffinheadbutt") { SetRelRof(2.5f); }
-        else if (fn == "hurricanekick_weapon") { SetRelRof(12f); }
+        void SetSphereMelee(float dmg, float? speedZ = null, float? posY = null)
+        {
+            foreach (var sb in doc.Instances.Where(i => i.TypeName == "SphereBulletEntityData"))
+            {
+                sb.Fields["StartDamage"] = dmg;
+                sb.Fields["EndDamage"] = dmg;
+                bpChanged = true;
+            }
+            if (ff?.Fields["Shot"] is JsonObject sh2)
+            {
+                if (speedZ.HasValue && sh2["InitialSpeed"] is JsonObject spd) { spd["z"] = speedZ.Value; bpChanged = true; }
+                if (posY.HasValue && sh2["InitialPosition"] is JsonObject pos) { pos["y"] = posY.Value; bpChanged = true; }
+            }
+        }
+        if (fn == "flagmunch") { SetRelRof(2.5f); SetSphereMelee(35f, speedZ: 25f, posY: 0.5f); }
+        else if (fn == "coffinheadbutt") { SetRelRof(2.5f); SetSphereMelee(35f, speedZ: 25f, posY: 0.5f); }
+        else if (fn == "gravediggermunch") { SetSphereMelee(45f, speedZ: 25f, posY: 0.5f); }
+        else if (fn == "emomunch_weapon") { SetSphereMelee(35f); }
+        else if (fn == "karatechop_weapon") { SetRelRof(0.75f); SetSphereMelee(35f); }
+        else if (fn == "sasquatchmeleeswipe_weapon") { SetSphereMelee(55f); }
         else if (fn == "ai_rockthrow") { SetRelRof(1.25f, 180f); }
         else if (fn == "aizombieimpgrenade" || fn == "aizombie_yetiimpgrenade_weapon" || fn == "aizombie_sasquatchimpgrenade_weapon") { SetRelRof(3.2f, 60f); }
         else if (fn == "futureimpselfdestruct_weapon") { SetRelRof(6.0f, 60f); }
@@ -1482,14 +2125,29 @@ internal static class Program
         else if (fn == "aizombiesasquatchminigrenade") { SetRelRof(4.0f); }
         else if (fn == "gnomegun") { SetRelRof(1.4f); }
         else if (fn == "gnomemallet") { SetRelRof(0.9f); }
-        else if (fn == "gnomebomblet_weapon") { SetRelRof(3.5f); }
-        else if (fn == "bashattack_weapon") { SetTrapDmg(70f); SetRelRof(1.1f); }
-        else if (fn == "vinewhip_weapon" || fn == "hypnoqueen_vinewhip_weapon") { SetTrapDmg(38f); SetRelRof(1.0f); }
+        else if (fn == "gnomebomblet_weapon") { SetRelRof(5.0f); }
+        else if (fn == "impulsegrenade_weapon") { SetRelRof(12.0f); }
+        else if (fn == "gnomekingwaterwheel_weapon") { SetRelRof(6.0f); }
+        else if (fn == "gnomemushroomorbsnew_weapon_bosshunt") { SetRelRof(8.0f); }
+        else if (fn == "overchargedbeamweapon" || fn == "superchilibean_overcharge_weapon") { SetRelRof(12.0f); }
+        else if (fn == "gigatorchwood_volcanobreath" || fn == "pumpkinsquash_firebreath" || fn == "torchwood_inhale") { SetRelRof(10.0f); }
+        else if (fn == "ai_firestormstrike_weapon" || fn == "ai_firestormstrike_weaponbezerk") { SetRelRof(10.0f); }
+        else if (fn == "torchwood_chargeslam") { SetRelRof(6.0f, 300f); }
+        else if (fn == "bashattack_weapon") { SetTrapDmg(70f); SetRelRof(4.0f); }
+        else if (fn == "vinewhip_weapon" || fn == "hypnoqueen_vinewhip_weapon") { SetTrapDmg(38f); SetRelRof(4.0f); }
         else if (fn == "punch_weapon") { SetTrapDmg(60f); SetRelRof(1.0f); }
         else if (fn == "dashpunch_weapon") { SetTrapDmg(85f); SetRelRof(5.0f); }
-        else if (fn == "aidiscowhirlwind" || fn == "aidiscowhirlwindinferno") { SetRelRof(16f); }
         else if (fn == "explosiveteleport_weapon") { SetRelRof(16f); }
-        else if (fn == "sunfloweraid_weapon" || fn == "hypnoshroomaid_weapon" || fn == "summonpirates_weapon") { SetRelRof(25f); }
+        else if (fn == "sunfloweraid_weapon" || fn == "hypnoshroomaid_weapon" || fn == "summonpirates_weapon" || fn == "ai_disco_backupdancers_weapon" || fn == "gravemancersummon_weapon" || fn == "decoycopy_weapon") { SetRelRof(20f); }
+        else if (fn == "ai_cannontrippleshot_weapon") { SetRelRof(8.0f); }
+        else if (fn == "cannonslam_weapon") { SetRelRof(6.0f); }
+        else if (fn == "ai_sasquatchfireblast_weapon") { SetRelRof(7.0f); }
+        else if (fn == "ai_treasureyetiiceblast_weapon") { SetRelRof(6.0f); }
+        else if (fn == "ai_yetikingicestorm_weapon") { SetRelRof(16.0f); }
+        else if (fn == "yetimeleeswipe_weapon") { SetRelRof(3.0f); SetSphereMelee(35f); }
+        else if (fn == "yetikingmeleeswipe_weapon") { SetRelRof(3.0f); SetSphereMelee(50f); }
+        else if (fn == "ai_healzombie_weapon") { SetRelRof(12.0f); }
+        else if (fn == "goattaunt_1_weapon") { SetRelRof(4.0f); }
         else if (fn == "goatsprint_weapon" || fn == "goatsprint_psy_weapon") { SetRelRof(1.1f); }
         else if (fn == "gargoataursprint_weapon") { SetRelRof(1.4f); }
 
@@ -1500,7 +2158,7 @@ internal static class Program
         if (bpChanged) s_ws.SaveEbxDocument(bpLow, doc, isAdded: false, checkpoint: false);
 
         // Patch projectiles in the same _bpb for weak-character buffs & zero self-damage
-        if (fn is "hypnopulse_weapon" or "seedspit_weapon" or "dandelionexplode_weapon" or "aizombieimpgrenade" or "aizombie_yetiimpgrenade_weapon" or "aizombie_sasquatchimpgrenade_weapon" or "futureimpselfdestruct_weapon" or "ai_chestslam_weapon" or "ai_rockthrow" or "aizombiebombgargantuarexplosion")
+        if (fn is "hypnopulse_weapon" or "seedspit_weapon" or "dandelionexplode_weapon" or "aizombieimpgrenade" or "aizombie_yetiimpgrenade_weapon" or "aizombie_sasquatchimpgrenade_weapon" or "futureimpselfdestruct_weapon" or "ai_chestslam_weapon" or "ai_rockthrow" or "aizombiebombgargantuarexplosion" or "impulsegrenade_weapon")
         {
             string bpb = "win32/" + uf["WeaponBlueprintBundleReference"]!["Name"]!.GetValue<string>().ToLowerInvariant();
             var ids = s_ws.ResolveBundleIds(new[] { bpb });
@@ -1518,6 +2176,7 @@ internal static class Program
                         else if (fn == "futureimpselfdestruct_weapon") { exp.Fields["BlastDamage"] = 140f; exp.Fields["InnerBlastRadius"] = 6f; exp.Fields["BlastRadius"] = 11f; pc = true; }
                         else if (fn == "ai_chestslam_weapon") { exp.Fields["BlastDamage"] = 90f; exp.Fields["InnerBlastRadius"] = 7f; exp.Fields["BlastRadius"] = 10f; pc = true; }
                         else if (fn == "ai_rockthrow") { exp.Fields["BlastDamage"] = 40f; exp.Fields["InnerBlastRadius"] = 2.5f; exp.Fields["BlastRadius"] = 4f; pc = true; }
+                        else if (fn == "impulsegrenade_weapon") { exp.Fields["BlastDamage"] = 25f; pc = true; }
                     }
                     foreach (var b in pd.Instances.Where(i => i.TypeName == "BulletEntityData"))
                     {
@@ -1585,10 +2244,10 @@ internal static class Program
             EnsureEbxInBundle(ab, CsbBundle);
             string aIcon = PickAbilityIcon(ab, spec.IsPlantTeam);
             string? aDesc = null;
-            if (ab.Contains("u_imitatorspawnweapon_gargantuar")) { aIcon = "ui/assets/bossheads/boss_zombie_gargantuar"; aDesc = "Transform into Imitater Gargantuar (3400 HP, Giga Power Pole, Charge Slam, Lightning Strike & Super Jump) for 40s! Press Cancel to revert early."; }
-            else if (ab.Contains("u_imitatorspawnweapon_disco")) { aIcon = "ui/assets/bossheads/boss_zombie_disco"; aDesc = "Transform into Imitater Disco Zombie (1600 HP, Disco Blaster, Whirlwind & Disco Super Jump) for 40s! Press Cancel to revert early."; }
-            else if (ab.Contains("u_imitatorspawnweapon_baron")) { aIcon = "ui/assets/bossheads/boss_zombie_baronvonbats"; aDesc = "Transform into Imitater Baron von Bats (1500 HP, Bat Beam, Bat Warp & Shadow Dodge) for 40s! Press Cancel to revert early."; }
-            else if (ab.Contains("u_imitatorspawnweapon_zensensei")) { aIcon = "ui/assets/bossheads/boss_zombie_zensensei"; aDesc = "Transform into Imitater Zen Sensei (1800 HP, Chi Energy Ball, Dash Punch & Zen High Jump) for 40s! Press Cancel to revert early."; }
+            if (ab.Contains("u_imitatorspawnweapon_gargantuar")) { aIcon = "ui/assets/bossheads/boss_zombie_gargantuar"; aDesc = "Transform into Imitater Gargantuar (3400 HP, Giga Power Pole, Charge Slam, Lightning Strike & Super Jump) for 35s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_disco")) { aIcon = "ui/assets/bossheads/boss_zombie_disco"; aDesc = "Transform into Imitater Disco Zombie (1600 HP, Disco Blaster, Whirlwind, Disco Super Jump & Backup Dancers) for 35s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_baron")) { aIcon = "ui/assets/bossheads/boss_zombie_baronvonbats"; aDesc = "Transform into Imitater Baron von Bats (1500 HP, Bat Beam, Shadow Dodge, Bat Warp & Grave Summon) for 35s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_zensensei")) { aIcon = "ui/assets/bossheads/boss_zombie_zensensei"; aDesc = "Transform into Imitater Zen Sensei (1800 HP, Chi Energy Ball, Dash Punch, Zen High Jump & Decoy Copy) for 35s!"; }
             EnsureWeaponUiMetadata(ab, metaDoc, titleSid, aIcon, isPrimary: false, isPlant: spec.IsPlantTeam, forceOverwrite: ab.Contains("u_imitatorspawnweapon_"), customDesc: aDesc);
         }
 
@@ -1839,6 +2498,9 @@ internal static class Program
         for (int i = 0; i < weapons4.Length; i++)
         {
             EnsureEbxInBundle(weapons4[i], CsbBundle);
+            EnsureEbxInBundle(weapons4[i], WsbBundle);
+            var (wPg, wIg) = ResolveAssetGuids(weapons4[i]);
+            s_csbNrAdds.Add((wPg, wIg));
             wArr.Add(new JsonObject
             {
                 ["Weapon"] = ExtPtr(weapons4[i]),
@@ -1852,19 +2514,30 @@ internal static class Program
 
         // 2. PVZCharacterSpawnTemplateData cloned from template_zombie_goat
         string tplName = $"mods/playable_ai/templates/tpl_imitator_{formKey}";
+        string dispSid = $"ID_M_MOD_PAI_POLY_{SafeKey(formKey)}";
+        string dispName = formKey switch
+        {
+            "gargantuar" => "Imitater Gargantuar",
+            "disco" => "Imitater Disco Zombie",
+            "baron" => "Imitater Baron von Bats",
+            "zensensei" => "Imitater Zen Sensei",
+            _ => "Imitater"
+        };
+        AddString(dispSid, dispName);
         var tDoc = CloneVanillaDoc("gameplay/kits/template_zombie_goat", tplName);
         tDoc.Instances[0].Fields["CustomizeCharacterData"] = ExtPtr(custName);
+        tDoc.Instances[0].Fields["DisplayName"] = dispSid;
         SaveAddedDoc(tplName, tDoc, CsbBundle, WsbBundle);
 
-        // 3. BuffData cloned from supergoatify (strip purple tint shaders, keep poof VFX, add CancelInput!)
+        // 3. BuffData cloned from supergoatify (strip purple tint shaders, keep poof VFX & DispellBuffRestrictorData).
+        // Match 8/8 vanilla PolymorphBuffEffectData buffs: CancelInput = null, KillOnPolymorphEnded = true.
         string buffName = $"mods/playable_ai/buffs/poly_imitator_{formKey}";
         var bDoc = CloneVanillaDoc("gameplay/weapons/ai/plant/ai_sunflowerqueen/goattransform/supergoatify", buffName);
         var bRoot = bDoc.Instances[0].Fields;
-        bRoot["BuffRestrictors"] = new JsonArray();
         var poly = bDoc.Instances.First(i => i.TypeName == "PolymorphBuffEffectData");
         poly.Fields["Character"] = ExtPtr(soldierPath);
         poly.Fields["Template"] = ExtPtr(tplName);
-        poly.Fields["TimeAsPolymorph"] = 40f;
+        poly.Fields["TimeAsPolymorph"] = 35f;
         poly.Fields["DamageTakenAsPolymorph"] = Math.Max(200f, formHp - 25f);
         poly.Fields["OnPolymorphMaxHealthOption"] = "OnPolymorphMaxHealthOptions_MaxHealthOfPolymorph";
         poly.Fields["OnPolymorphHealthOption"] = "OnPolymorphHealthOptions_MaxHealthOfPolymorphCharacter";
@@ -1875,21 +2548,246 @@ internal static class Program
         if (vfx != null) keepEffects.Add(IntPtr(vfx.Id));
         bRoot["BuffEffects"] = keepEffects;
         var ctrl = bDoc.Instances.First(i => i.TypeName == "PermanentBuffStateControllerData");
-        ctrl.Fields["CancelInput"] = ExtPtr("gameplay/weapons/common/buffs/buffdefaultcancelinput");
+        ctrl.Fields["CancelInput"] = null;
+        ctrl.Fields["KillOnPolymorphStarted"] = false;
         ctrl.Fields["KillOnPolymorphEnded"] = true;
         SaveAddedDoc(buffName, bDoc, CsbBundle, WsbBundle);
         s_wsbNrAdds.Add((bDoc.PartitionGuid, bDoc.PrimaryInstanceGuid));
 
         // 4. Patch imitatorspawnweapon_<form> unlock + blueprint to self-polymorph!
+        EnsureEbxInBundle(spawnUnlock, CsbBundle);
+        EnsureEbxInBundle(spawnUnlock, WsbBundle);
         var ud = s_ws.LoadEbxDocument(spawnUnlock, fromVanillaOnly: false);
         ud.Instances[0].Fields["AutoAvailable"] = true;
         ud.Instances[0].Fields["AvailableForPlayer"] = "UnlockAvailability_All";
         var uwd = ud.Instances[0].Fields["WeaponData"]?.AsObject();
-        if (uwd != null) { uwd["MagCapacity"] = 1; uwd["SwitchToPrimaryWhenOutOfAmmo"] = true; }
+        if (uwd != null) { uwd["MagCount"] = -1; uwd["MagCapacity"] = 1; uwd["SwitchToPrimaryWhenOutOfAmmo"] = true; }
         s_ws.SaveEbxDocument(spawnUnlock, ud, isAdded: false, checkpoint: false);
 
-        InjectJumpOrPolyBuff(spawnWeaponBp, buffName, reloadTime: 22f, stripProjectiles: true);
+        InjectJumpOrPolyBuff(spawnWeaponBp, buffName, reloadTime: 22f, stripProjectiles: true, forceFromVanilla: true);
         Log($"  Imitater polymorph ready: {formKey} -> {soldierPath} (HP={formHp}, buff={buffName})");
+    }
+
+    private static void CrossBundlePolymorphClosureToWsb(IEnumerable<string> rootAssets)
+    {
+        // All 5 vanilla PolymorphBuffEffectData target soldiers (mpzombie_goat, mpzombie_goatdelivery,
+        // mpplant_chomperdelivery, mpplant_cactus, mpzombie_pirate) — and zero other soldiers — live in
+        // weaponssharedbundleasset (WSB) along with their full transitive EBX/RES/MVD/bundled-CSB-chunk closure
+        // (excluding global startup assets & global zero-bundle chunks). Without them in WSB, BuffData loaded in
+        // WSB cannot resolve PolymorphBuffEffectData.Character / visuals when WSB mounts.
+        var proj = s_ws.RequireProject();
+        var createdByPg = new Dictionary<Guid, string>();
+        foreach (var kv in s_createdAssets) createdByPg[kv.Value.Pg] = kv.Key;
+        var projEbxByName = proj.Ebx.ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
+        var projResByName = proj.Res.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
+        var allRes = AssetManager.EnumerateResAssetEntries().GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var resByRid = new Dictionary<ulong, ResAssetEntry>();
+        foreach (var r in AssetManager.EnumerateResAssetEntries())
+            if (r.ResRid != 0) resByRid.TryAdd(r.ResRid, r);
+        var csbChunks = new HashSet<Guid>(AssetManager.EnumerateChunkAssetEntries().Where(c => c.IsInBundle(s_csbId) && !c.IsInBundle(s_wsbId)).Select(c => c.Id));
+
+        bool IsGlobalStartup(EbxAssetEntry ve)
+        {
+            if (ve.Bundles.Count == 0) return true;
+            foreach (int bid in ve.EnumerateBundles())
+            {
+                string bn = s_ws.GetBundleName(bid);
+                if (bn.Contains("default_settings_win32", StringComparison.OrdinalIgnoreCase) ||
+                    bn.Contains("gameconfigurations/pvz_game", StringComparison.OrdinalIgnoreCase) ||
+                    bn.Contains("uidefaultstaticbundle", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        string ResolveRefName(JsonObject o)
+        {
+            if (o["$ref"]?.ToString() != "external") return "";
+            if (!Guid.TryParse(o["partitionGuid"]?.ToString(), out var pg)) return "";
+            if (s_ebxByGuid.TryGetValue(pg, out var ve)) return ve.Name;
+            if (createdByPg.TryGetValue(pg, out var cn)) return cn;
+            return "";
+        }
+
+        int addedEbx = 0, addedRes = 0, addedChunks = 0, addedMvd = 0;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var addedMeshGuids = new HashSet<Guid>();
+        var q = new Queue<string>();
+        foreach (var r in rootAssets)
+        {
+            string low = r.ToLowerInvariant();
+            if (visited.Add(low)) q.Enqueue(low);
+        }
+
+        void EnsureResInWsb(ResAssetEntry re)
+        {
+            if (re.IsInBundle(s_wsbId) || re.Bundles.Count == 0) return;
+            string rLow = re.Name.ToLowerInvariant();
+            if (!projResByName.TryGetValue(rLow, out var pr))
+            {
+                pr = new ProjectResEntry
+                {
+                    Name = rLow,
+                    IsAdded = false,
+                    IsModified = false,
+                    ResType = (uint)re.ResType,
+                    ResTypeName = re.ResType.ToString(),
+                    ResRid = re.ResRid,
+                    ResMetaHex = re.ResMeta != null ? Convert.ToHexString(re.ResMeta) : "00000000000000000000000000000000"
+                };
+                proj.Res.Add(pr);
+                projResByName[rLow] = pr;
+            }
+            if (!pr.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
+            {
+                pr.AddedBundles.Add(WsbBundle);
+                addedRes++;
+            }
+            // Scan RES binary for any CSB-bundled chunks (e.g. MeshSet geometry chunks); never add global zero-bundle chunks.
+            if (re.ResType is ResourceType.MeshSet or ResourceType.AtlasTexture or ResourceType.Texture)
+            {
+                var (data, _, _, _, _) = s_ws.LoadRes(rLow);
+                foreach (Guid cid in MeshSetCodec.FindReferencedChunkIds(data, csbChunks.Contains))
+                    EnsureCsbChunkInWsb(cid);
+            }
+        }
+
+        void EnsureCsbChunkInWsb(Guid cid)
+        {
+            if (!csbChunks.Contains(cid)) return;
+            var vc = AssetManager.GetChunkAssetEntry(cid);
+            if (vc == null || vc.IsInBundle(s_wsbId) || !vc.IsInBundle(s_csbId)) return;
+            var pc = proj.FindChunk(cid);
+            if (pc == null)
+            {
+                pc = new ProjectChunkEntry
+                {
+                    Id = cid.ToString("D").ToLowerInvariant(),
+                    IsAdded = false,
+                    IsModified = false,
+                    LogicalOffset = vc.LogicalOffset,
+                    LogicalSize = vc.LogicalSize,
+                    FirstMip = -1
+                };
+                proj.Chunks.Add(pc);
+            }
+            if (!pc.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
+            {
+                pc.AddedBundles.Add(WsbBundle);
+                addedChunks++;
+            }
+        }
+
+        void WalkNode(JsonNode? node)
+        {
+            if (node is JsonObject o)
+            {
+                if (o["$ref"]?.ToString() == "external")
+                {
+                    string nm = ResolveRefName(o);
+                    if (!string.IsNullOrEmpty(nm) && visited.Add(nm)) q.Enqueue(nm);
+                    return;
+                }
+                if (o.TryGetPropertyValue("ChunkId", out var cidNode) && cidNode != null && Guid.TryParse(cidNode.ToString(), out var cid) && cid != Guid.Empty)
+                    EnsureCsbChunkInWsb(cid);
+                if (o.TryGetPropertyValue("Resource", out var resNode) && resNode is JsonObject ro && ro.TryGetPropertyValue("ResourceId", out var ridNode))
+                {
+                    string rs = ridNode?.ToString() ?? "";
+                    if (ulong.TryParse(rs, out ulong rid) && resByRid.TryGetValue(rid, out var reByRid))
+                        EnsureResInWsb(reByRid);
+                }
+                foreach (var kv in o) WalkNode(kv.Value);
+            }
+            else if (node is JsonArray a)
+            {
+                foreach (var item in a) WalkNode(item);
+            }
+        }
+
+        void DrainQueue()
+        {
+            while (q.Count > 0)
+            {
+                string cur = q.Dequeue();
+                var ve = AssetManager.GetEbxAssetEntry(cur);
+                if (ve != null)
+                {
+                    if (ve.IsInBundle(s_wsbId) || IsGlobalStartup(ve)) continue;
+                    if (!projEbxByName.TryGetValue(cur, out var pe))
+                    {
+                        pe = new ProjectEbxEntry
+                        {
+                            Name = cur,
+                            IsAdded = false,
+                            IsModified = false,
+                            PartitionGuid = ve.Guid.ToString(),
+                            Type = ve.Type ?? string.Empty
+                        };
+                        proj.Ebx.Add(pe);
+                        projEbxByName[cur] = pe;
+                    }
+                    if (!pe.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
+                    {
+                        pe.AddedBundles.Add(WsbBundle);
+                        addedEbx++;
+                    }
+                    if ((ve.Type ?? "").Contains("MeshAsset", StringComparison.OrdinalIgnoreCase))
+                        addedMeshGuids.Add(ve.Guid);
+                    if (allRes.TryGetValue(cur, out var re))
+                        EnsureResInWsb(re);
+                    bool isMod = pe.IsModified;
+                    var doc = s_ws.LoadEbxDocument(cur, fromVanillaOnly: !isMod);
+                    foreach (var inst in doc.Instances) WalkNode(inst.Fields);
+                }
+                else if (projEbxByName.TryGetValue(cur, out var pe) && pe.IsAdded)
+                {
+                    if (!pe.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
+                    {
+                        pe.AddedBundles.Add(WsbBundle);
+                        addedEbx++;
+                    }
+                    var doc = s_ws.LoadEbxDocument(cur, fromVanillaOnly: false);
+                    foreach (var inst in doc.Instances) WalkNode(inst.Fields);
+                }
+            }
+        }
+
+        DrainQueue();
+
+        // Copy matching MeshVariationDatabase entries from CSB MVD -> WSB MVD for cross-bundled MeshAssets
+        // (and enqueue any TextureParameters referenced by those MVD entries).
+        if (addedMeshGuids.Count > 0)
+        {
+            const string csbMvdPath = "gameplay/kits/bundling/characterssharedbundleasset/meshvariationdb_win32";
+            const string wsbMvdPath = "gameplay/weapons/bundling/weaponssharedbundleasset/meshvariationdb_win32";
+            var csbMvd = s_ws.LoadEbxDocument(csbMvdPath, fromVanillaOnly: true);
+            var wsbMvd = s_ws.LoadEbxDocument(wsbMvdPath, fromVanillaOnly: true);
+            var wsbEntries = wsbMvd.Instances[0].Fields["Entries"]!.AsArray();
+            var existingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in wsbEntries)
+            {
+                if (e is JsonObject eo && eo["Mesh"] is JsonObject mo)
+                    existingKeys.Add($"{mo["partitionGuid"]}#{eo["VariationAssetNameHash"]}");
+            }
+            foreach (var e in csbMvd.Instances[0].Fields["Entries"]!.AsArray())
+            {
+                if (e is not JsonObject eo || eo["Mesh"] is not JsonObject mo) continue;
+                if (!Guid.TryParse(mo["partitionGuid"]?.ToString(), out var mg) || !addedMeshGuids.Contains(mg)) continue;
+                string key = $"{mo["partitionGuid"]}#{eo["VariationAssetNameHash"]}";
+                if (!existingKeys.Add(key)) continue;
+                var clone = eo.DeepClone();
+                wsbEntries.Add(clone);
+                WalkNode(clone);
+                addedMvd++;
+            }
+            if (addedMvd > 0)
+            {
+                s_ws.SaveEbxDocument(wsbMvdPath, wsbMvd, isAdded: false, checkpoint: false);
+                DrainQueue();
+            }
+        }
+
+        Log($"Cross-bundled Imitater polymorph closure to WSB: +{addedEbx} EBX, +{addedRes} RES, +{addedChunks} bundled CSB chunks, +{addedMvd} WSB MVD entries.");
     }
 
     private static void UpdateNetworkRegistry(string nrName, HashSet<(Guid Pg, Guid Ig)> toAdd)
@@ -2079,7 +2977,7 @@ internal static class Program
             /* 22 Gnome King      */ "Torchwood",
             /* 23..29 fallback    */ "Torchwood", "Torchwood", "Torchwood", "Torchwood", "Torchwood", "Torchwood", "Torchwood"
         };
-        // Index 8..26 selectable Zombies + 27..31 fallback slots -> existing vanilla booth camera framing
+        // Index 8..24 selectable Zombies + 25..29 fallback slots -> existing vanilla booth camera framing
         string[] zombieTargets =
         {
             /* 8  Gargantuar       */ "SuperHero",
@@ -2095,13 +2993,11 @@ internal static class Program
             /* 18 Mini Sasquatch   */ "Imp",
             /* 19 Zen Sensei       */ "Soldier",
             /* 20 Mech Gargantuar  */ "SuperHero",
-            /* 21 Renegade Imp     */ "Imp",
-            /* 22 Renegade Mech    */ "SuperHero",
-            /* 23 Goat             */ "Goat",
-            /* 24 Gargoatuar       */ "SuperHero",
-            /* 25 Zomboss Cat-Mech */ "SuperHero",
-            /* 26 Purple LaserGoat */ "Goat",
-            /* 27..31 fallback     */ "SuperHero", "SuperHero", "SuperHero", "SuperHero", "SuperHero"
+            /* 21 Goat             */ "Goat",
+            /* 22 Gargoatuar       */ "SuperHero",
+            /* 23 Zomboss Cat-Mech */ "SuperHero",
+            /* 24 Purple LaserGoat */ "Goat",
+            /* 25..29 fallback     */ "SuperHero", "SuperHero", "SuperHero", "SuperHero", "SuperHero"
         };
 
         void Extend(DynamicEbxInstance sel, string prefix, string[] targets)
@@ -2344,11 +3240,11 @@ internal static class Program
         // Update project metadata
         var proj = s_ws.RequireProject();
         proj.Details.Title = "PlayableAI";
-        proj.Details.Version = "1.0.4";
+        proj.Details.Version = "1.0.6";
         proj.Details.Author = "Antigravity AI (Frosty AI-Friendly)";
         proj.Details.Category = "Gameplay";
-        proj.Details.Description = "Full Playable AI expansion for PvZ GW2 (Solo Play / Cypress private server). Adds 34 playable non-turret AI, bosses, Gnomes & special characters (15 Plants/Gnomes + 19 Zombies), fixes Gargantuar Super Jump and all AI jump abilities with real launch physics & custom physics motion, auto-pairs variant models/costumes with their primary weapons (Giga/Classic/Captain Smasher Gargantuar, Junkasaurus/Cat-Mech colors, Spooky/Big Squash, Royal Hypno-Flower, Super Chili Bean, Boss Torchwood, Karate Browncoat, Gnome, Goat), reworks Imitater to equip all 121 vanilla primary weapons and self-polymorph into Imitater Gargantuar/Disco/Baron/Zen Sensei, heavily buffs Hypno-Shroom and weak horde AI, enables scrollable character select, fixes booth-switch black screens and custom/ability keybinds, and includes temporary Unlock All (while active).";
-        proj.Metadata.Notes = "v1.0.4: Fixed GW2 client 0xC0000005 crash after authenticating by keeping VisualTable as a non-null empty CustomizationTable (UnlockParts = []) on all 9 kits without shared VisualTable parts (0/24 vanilla kits have VisualTable = null; plant_junkasaurus and zombie_zombosscat use empty non-null CustomizationTable, whereas WeaponVisualTable is null when empty). Builds on v1.0.3 (all AI jump fixes & 10 auto-paired multi-variant kits), v1.0.2 (venicesoldierinput* keybinds), and v1.0.1 (booth camera switch & scrollable class list).";
+        proj.Details.Description = "Full Playable AI expansion for PvZ GW2 (Solo Play / Cypress private server). Adds 32 playable non-turret AI, bosses, Gnomes & special characters (15 Plants/Gnomes + 17 Zombies; excludes broken Renegade Imp/Mech), fixes Imitater's 4 boss self-polymorph transformations (Gargantuar, Disco Zombie, Baron von Bats, Zen Sensei) and equips all 61 Plant primary weapons (no Zombie classes), fixes Super Goatify, Gather Sun, Gnome Time Warp & all 5 AI warp/dodge abilities, Giga-Torchwood Trample, Spooky Squash Fire Breath, Gnome/Future shields, spinning whirlwinds, all 6 boss summons, Hypno Leech/Tether, Gargantuar Super Jump & all AI jump abilities, auto-pairs variant models/costumes with their primary weapons, heavily buffs Hypno-Shroom and weak horde AI, enables scrollable character select, fixes booth-switch black screens and custom/ability keybinds, and includes temporary Unlock All (while active).";
+        proj.Metadata.Notes = "v1.0.6: Fixed Imitater's 4 self-polymorph transformations (cross-bundled the 4 polymorph target soldiers, their cloned physics, imitator visual unlocks, full transitive CSB->WSB closure, bundled CSB chunks, and 8 WSB MeshVariationDatabase entries matching 5/5 vanilla polymorph targets; inserted BuffApplicatorComponentData at index 0 before EntityData matching 90/90 vanilla ApplyOnWeaponFire weapons; set SpawnDelay=0, ApplyOnCollision/ApplyOnShockwave=true, CancelInput=null matching 8/8 vanilla polymorphs, kept DispellBuffRestrictorData, localized template DisplayNames, and swapped Slot 3 primary placeholders to real summon abilities). Also fixed remaining broken/weak abilities: inserted BuffApplicatorComponentData before EntityData on discojump & singularityteleport_weapon, cleared stale melee-cancel flags & GroundWeapon/RootedWeapon on ConfigureFireBuffWeapon, fixed capetwirlchili_weapon TeamComponentData (Team1->Team2), rebuilt Spooky Squash Fire Breath on a real fire trapezoid aura (replacing self-applied hostile burn), cleared RootedWeapon on 5 AI laser weapons & StopWhenFiredTime on Zen Sensei Energy Ball, matched Hypno Leech/Tether break distance to 26m & fixed ForceReloadActionOnFireTrigger=false, fixed 0.1m reach on coffinheadbutt/flagmunch/gravediggermunch & buffed weak AI melee, converted yetiiceblast/dashpunch to fltSingleFire, stripped empty/blocking SpecialModeWeaponComponentData on firebreath/volcanobreath/inhale/summons, added 25 blast damage to Laser Goat Impulse Grenade, and removed Citron Energy Shield & Chomper Burrow (broken without home-soldier shield/render components) from Imitater's swappable pools.";
 
         // Load donors
         s_donorGargSoldier = s_ws.LoadEbxDocument("mods/playable_gargantuar/soldiers/mpzombie_gargantuar", fromVanillaOnly: false);
@@ -2404,6 +3300,7 @@ internal static class Program
         };
         foreach (var kn in orderedVanillaKits)
         {
+            bool isPlantKit = kn.Contains("/plant_", StringComparison.OrdinalIgnoreCase);
             var kd = s_ws.LoadEbxDocument(kn, fromVanillaOnly: true);
             foreach (var pt in kd.Instances.Where(i => i.TypeName == "WeaponCustomizationUnlockParts"))
             {
@@ -2412,17 +3309,21 @@ internal static class Program
                 {
                     string un = RefName(u);
                     if (string.IsNullOrEmpty(un)) continue;
+                    s_vanillaPlayableWeapons.Add(un);
                     string ufn = Path.GetFileName(un);
-                    if (ufn is "u_impkata" or "u_cornleap" or "u_defaultbarrel" or "u_blingbarrel" or "u_whirlwind" or "u_jackhammer" or "u_turbojackhammer")
+                    if (ufn is "u_impkata" or "u_cornleap" or "u_defaultbarrel" or "u_blingbarrel" or "u_whirlwind" or "u_jackhammer" or "u_turbojackhammer"
+                        or "u_energyshield" or "u_energyshieldmood" or "u_basicburrow" or "u_sprintburrow"
+                        || ufn.EndsWith("deploy", StringComparison.OrdinalIgnoreCase)
+                        || ufn.Contains("ballform", StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (slot == "WeaponSlot_0")
                     {
-                        s_vanillaPlayableWeapons.Add(un);
-                        if (seenPrim.Add(un)) imitPrimaries.Add(un);
+                        // Keep Imitater primaries Plants-only: equipping a vanilla Zombie class primary on Plants team
+                        // causes the server to treat the player as a Zombie on Plants and kick them back to the booth.
+                        if (isPlantKit && seenPrim.Add(un)) imitPrimaries.Add(un);
                     }
                     else if (slot is "WeaponSlot_1" or "WeaponSlot_2" or "WeaponSlot_3")
                     {
-                        s_vanillaPlayableWeapons.Add(un);
                         if (seenAb.Add(un))
                         {
                             if (slot == "WeaponSlot_1") imitS1.Add(un);
@@ -2432,14 +3333,6 @@ internal static class Program
                     }
                 }
             }
-        }
-        // Also mark the 7 excluded vanilla abilities so PatchAiWeapon never touches them
-        foreach (var kn in orderedVanillaKits)
-        {
-            var kd = s_ws.LoadEbxDocument(kn, fromVanillaOnly: true);
-            foreach (var pt in kd.Instances.Where(i => i.TypeName == "WeaponCustomizationUnlockParts"))
-                foreach (var u in pt.Fields["SelectableUnlocks"]!.AsArray())
-                    s_vanillaPlayableWeapons.Add(RefName(u));
         }
         // Add bonus fun boss/AI abilities to Imitater's swappable pools
         imitS1.AddRange(new[]
@@ -2469,10 +3362,9 @@ internal static class Program
             "gameplay/weapons/ai/zombie/yeti/icestorm/u_ai_yetikingicestorm",
             "gameplay/weapons/ai/zombie/sasquatch/firedance/u_ai_sasquatchfiredance",
             "gameplay/weapons/ai/zombie/robogargantuar/timebomb/u_timebomb",
-            "gameplay/weapons/ai/plant/dandelion/u_dandelionexplode",
-            "gameplay/weapons/ai/zombie/wolfandpup/clustermissile/u_wolfclustermissile"
+            "gameplay/weapons/ai/plant/dandelion/u_dandelionexplode"
         });
-        Log($"Collected {imitPrimaries.Count} vanilla primaries, abilities S1={imitS1.Count}, S2={imitS2.Count}, S3={imitS3.Count} for Imitater.");
+        Log($"Collected {imitPrimaries.Count} vanilla Plant primaries, abilities S1={imitS1.Count}, S2={imitS2.Count}, S3={imitS3.Count} for Imitater.");
 
         IndexExistingUiMetadata();
 
@@ -2492,15 +3384,16 @@ internal static class Program
             s_ws.SaveEbxDocument(ju, ud, isAdded: false, checkpoint: false);
         }
         PatchVanillaAiJumpWeapons();
-        Log("Fixed gargantuarjump, ai_allstarjump, discojump & all vanilla AI jump weapons with real launch physics!");
+        PatchBrokenAiAbilities();
+        Log("Fixed gargantuarjump, ai_allstarjump, discojump, all vanilla AI jump weapons & all broken AI abilities!");
 
-        // 2. Define the full roster (15 Plant/Gnome + 18 new Zombie + 1 expanded Gargantuar = 34 playable AI!)
+        // 2. Define the full roster (15 Plant/Gnome + 16 new Zombie + 1 expanded Gargantuar = 32 playable AI!)
         var plantSpecs = new[]
         {
             new KitSpec(
                 Id: "plant_imitator", IsPlantTeam: true,
                 DisplayName: "Imitater",
-                Description: "Master of disguise! Equip ANY primary weapon in the customization booth, then transform into Imitater Gargantuar, Disco Zombie, Baron von Bats, or Zen Sensei - or swap in any compatible ability!",
+                Description: "Master of disguise! Equip any of 61 Plant primary weapons in the customization booth, then transform into Imitater Gargantuar, Disco Zombie, Baron von Bats, or Zen Sensei - or swap in compatible abilities!",
                 SourceBlueprint: "gameplay/soldiers/ai/aiplant_imitator", MaxHp: 450f,
                 KitIcon: "ui/assets/bossheads/boss_plants_imitator",
                 Costumes: new[] { new CostumeDef("characters/plants/boss/imitator/body/imitator_body_imitator_unlockasset", "Classic Imitater") },
@@ -3020,37 +3913,6 @@ internal static class Program
                 Slot3: new[] { "gameplay/weapons/ai/zombie/gargantuar/u_gargantuarjump" }
             ),
             new KitSpec(
-                Id: "zombie_renegadeimp", IsPlantTeam: false,
-                DisplayName: "Renegade Imp",
-                Description: "Elite story boss Imp (Pup)! Buffed to 250 HP with Renegade gear, Gravity Grenade, Call Wolf Mech, and Impkata or Renegade Warp.",
-                SourceBlueprint: "gameplay/soldiers/ai/aizombie_imppup", MaxHp: 250f,
-                KitIcon: "ui/assets/charactericons/imp_drake",
-                Costumes: new[] { new CostumeDef("characters/zombie/playable/imp/costume/imp_costume_renegade_unlockasset", "Renegade Imp") },
-                FixedVisuals: new[]
-                {
-                    "characters/zombie/playable/imp/faceprop/imp_faceprop_renegade_unlockasset",
-                    "characters/zombie/playable/imp/headprop/imp_headprop_renegade_unlockasset",
-                    "characters/zombie/playable/imp/weapon/imp_weapon_renegade_unlockasset"
-                },
-                Slot0: new[] { "gameplay/weapons/imp/primary/impgun/u_impgun" },
-                Slot1: new[] { "gameplay/weapons/imp/gravitygrenade/u_gravitygrenade" },
-                Slot2: new[] { "gameplay/weapons/ai/zombie/wolfandpup/u_improbotdeploywolf" },
-                Slot3: new[] { "gameplay/weapons/imp/impkata/u_impkata", "gameplay/weapons/ai/zombie/wolfandpup/teleport/u_pupandwolf_teleport" }
-            ),
-            new KitSpec(
-                Id: "zombie_renegademech", IsPlantTeam: false,
-                DisplayName: "Renegade Mech",
-                Description: "Standalone Wolf Mech boss! 1200 HP piloting the Renegade Z-Mech with Amped Wolf Cannon, Cluster Missiles, Gravity Missiles, Smokey Mortars, and Wolf Foot Stomp.",
-                SourceBlueprint: "gameplay/soldiers/human/mpzombie_impdefaultmech", MaxHp: 1200f,
-                KitIcon: "ui/assets/bossheads/boss_zombie_renegadeimpmech",
-                Costumes: new[] { new CostumeDef("characters/zombie/vehicle/impmech/mech/imprenegade_mech_default_unlockasset", "Renegade Mech") },
-                FixedVisuals: Array.Empty<string>(),
-                Slot0: new[] { "gameplay/weapons/ai/zombie/wolfandpup/u_ampedmechcannon" },
-                Slot1: new[] { "gameplay/weapons/ai/zombie/wolfandpup/clustermissile/u_wolfclustermissile", "gameplay/weapons/ai/zombie/wolfandpup/gravitymissile/u_gravitymissile" },
-                Slot2: new[] { "gameplay/weapons/ai/zombie/wolfandpup/smokeymotors/u_smokeymotors", "gameplay/weapons/ai/zombie/wolfandpup/teleport/u_pupandwolf_teleport" },
-                Slot3: new[] { "gameplay/weapons/ai/zombie/wolfandpup/wolffootstomp/u_wolffootstomp" }
-            ),
-            new KitSpec(
                 Id: "zombie_goat", IsPlantTeam: false,
                 DisplayName: "Goat",
                 Description: "Buffed chaotic Goat! Includes Classic, Psychedelic, and Zomburger Delivery Goat costumes with Goat Ram, Delivery Warp, Rocket Goat Jump, and Goat Bleat.",
@@ -3283,7 +4145,7 @@ internal static class Program
                 "gameplay/weapons/ai/zombie/discozombie/aidiscogun/u_aidiscogun",
                 "gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/u_aidiscowhirlwind",
                 "gameplay/weapons/ai/zombie/discozombie/ai_discojump/u_discojump",
-                "gameplay/weapons/ai/zombie/discozombie/aidiscogun/u_aidiscoguninferno"
+                "gameplay/weapons/ai/zombie/discozombie/ai_disco_backupdancers/u_ai_disco_backupdancers"
             },
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_weapon",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_disco");
@@ -3296,7 +4158,7 @@ internal static class Program
                 "gameplay/weapons/ai/zombie/gravedigger/batbeam/u_ai_batbeam",
                 "gameplay/weapons/ai/zombie/gravedigger/hitwarpdodge/u_ai_hitwarpdodge",
                 "gameplay/weapons/ai/zombie/gravedigger/batwarp/u_ai_batwarp",
-                "gameplay/weapons/ai/zombie/gravedigger/gravediggermunch/u_gravediggermunch"
+                "gameplay/weapons/ai/zombie/gravemancer/gravemancersummon/u_gravemancersummon"
             },
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_weapon",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_baron");
@@ -3309,12 +4171,29 @@ internal static class Program
                 "gameplay/weapons/ai/zombie/zensensei/energyball/u_energyball",
                 "gameplay/weapons/ai/zombie/zensensei/dashpunch/u_ai_dashpunch",
                 "gameplay/weapons/ai/zombie/zensensei/highjump/u_zensenseihighjump",
-                "gameplay/weapons/ai/zombie/zensensei/dashpunch/u_ai_punch"
+                "gameplay/weapons/ai/zombie/zensensei/decoycopy/u_decoycopy"
             },
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_weapon",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_zensensei");
 
-        // 5. Expand baseline Gargantuar kit & build all 33 new kits!
+        // 4b. Cross-bundle the 4 polymorph target soldiers, their cloned physics, imitator visuals,
+        // and full transitive CSB->WSB closure (EBX + RES + bundled CSB chunks + WSB MVD) into WSB.
+        CrossBundlePolymorphClosureToWsb(new[]
+        {
+            soldierById["zombie_gargantuar"],
+            soldierById["zombie_disco"],
+            soldierById["zombie_baronvonbats"],
+            soldierById["zombie_zensensei"],
+            "characters/zombie/boss/gargantuar/body/gargantuar_body_imitator_unlockasset",
+            "characters/zombie/boss/gargantuar/prop/gargantuar_prop_pole_unlockasset",
+            "characters/zombie/horde/browncoat/costume/browncoat_costume_discoimitator_unlockasset",
+            "characters/zombie/horde/browncoat/head/browncoat_head_default_unlockasset",
+            "characters/zombie/horde/browncoat/costume/browncoat_costume_vampireimitator_unlockasset",
+            "characters/zombie/boss/zensensei/body/zensensei_body_imitator_unlockasset",
+            "characters/zombie/boss/zensensei/faceprop/zensensei_faceprop_default_unlockasset"
+        });
+
+        // 5. Expand baseline Gargantuar kit & build all 31 new kits!
         ExpandGargantuarBaselineKit();
         string[] pImit = imitPrimaries.ToArray();
         string[] s1Imit = FixPaths(imitS1.ToArray());

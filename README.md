@@ -79,7 +79,7 @@ FrostyCli.exe --game "C:\...\PVZGW2" --project ".\MyMod" mod-apply "C:\ModData\M
 
 ## Example Mod: PlayableAI
 
-See [examples/PlayableAI/](examples/PlayableAI/README.md) for a complete, reproducible programmatic GW2 mod built with `FrostyAiCore` — adding **34 playable non-turret AI/boss/Gnome/special classes**, fixed jump physics, auto-paired variant models/costumes, a reworked Imitater, buffed weak horde AI, a scrollable character-select list, native rebindable keybinds, and temporary Unlock All (for solo play and private servers such as Cypress). It includes the C# generator (`BuildPlayableAi`), automated verifier/exporter (`VerifyPlayableAi`), and a full chronological write-up of the bugs encountered and fixed (no copyrighted game binaries included).
+See [examples/PlayableAI/](examples/PlayableAI/README.md) for a complete, reproducible programmatic GW2 mod (`v1.0.6`) built with `FrostyAiCore` — adding **32 playable non-turret AI/boss/Gnome/special classes**, fixed jump physics and rebuilt AI abilities/warps/summons, auto-paired variant models/costumes, a reworked Plants-only Imitater with fixed zombie-boss self-polymorph transformations, buffed weak horde AI, a scrollable character-select list, native rebindable keybinds, and temporary Unlock All (for solo play and private servers such as Cypress). It includes the C# generator (`BuildPlayableAi`), automated verifier/exporter (`VerifyPlayableAi`), and a full chronological write-up of the bugs encountered and fixed (no copyrighted game binaries included).
 
 ---
 
