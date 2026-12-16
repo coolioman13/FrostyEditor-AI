@@ -641,110 +641,74 @@ internal static class Program
         }
         Check(badJumps == 0, $"Jump weapon check failed ({badJumps})");
 
-        string[] polyBps =
+        // 7a. All 4 Imitater zombie-boss summon abilities (replacing cross-team self-polymorphs)
+        var imitSummons = new (string Key, string WepBp, string ProjBp, string CustPath, float MinHp)[]
         {
-            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_gargantuar_weapon",
-            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_weapon",
-            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_weapon",
-            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_weapon",
+            ("gargantuar",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_gargantuar_weapon",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_gargantuar_projectile",
+             "gameplay/soldiers/customizations/zombie_aigargantuarimitator", 1200f),
+            ("disco",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_weapon",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_projectile",
+             "gameplay/soldiers/customizations/zombie_aidiscozombieimitator", 1000f),
+            ("baron",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_weapon",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_projectile",
+             "gameplay/soldiers/customizations/zombie_aigravediggerimitator", 900f),
+            ("zensensei",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_weapon",
+             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_projectile",
+             "gameplay/soldiers/customizations/zombie_aizensenseiimitator", 950f),
         };
-        int badPolys = 0;
-        var localizedSids = proj.Strings.Values.SelectMany(l => l).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var pp in polyBps)
+        int badImitSummons = 0;
+        foreach (var (key, wp, pp, cpPath, minHp) in imitSummons)
         {
-            var d = LoadDoc(pp);
-            var wd = d.Instances.First(i => i.TypeName.EndsWith("WeaponData") && i.Fields.ContainsKey("Components"));
+            var wdDoc = LoadDoc(wp);
+            var wd = wdDoc.Instances.First(i => i.TypeName.EndsWith("WeaponData") && i.Fields.ContainsKey("Components"));
             var activeIds = ((JsonArray)wd.Fields["Components"]!).Select(r => r!["id"]!.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var ba = d.Instances.FirstOrDefault(i => activeIds.Contains(i.Id) && i.TypeName == "BuffApplicatorComponentData");
+            bool hasSm = wdDoc.Instances.Any(i => activeIds.Contains(i.Id) && i.TypeName == "SpecialModeWeaponComponentData");
             var ws0 = (wd.Fields["WeaponStates"] as JsonArray)?[0] as JsonObject;
-            var wf = d.Instances.FirstOrDefault(i => i.TypeName == "PVZWeaponFiringData");
-            var ff = d.Instances.FirstOrDefault(i => i.TypeName == "FiringFunctionData");
+            var wf = wdDoc.Instances.FirstOrDefault(i => i.TypeName == "PVZWeaponFiringData");
+            var ff = wdDoc.Instances.FirstOrDefault(i => i.TypeName == "FiringFunctionData");
+            var projs = ff?.Fields["Projectiles"] as JsonArray;
+            string projRef = projs != null && projs.Count == 1 ? RefAssetName((projs[0] as JsonObject)?["Projectile"]) : "";
             float spawnDelay = AsFloat((ff?.Fields["Shot"] as JsonObject)?["SpawnDelay"], 99f);
-            bool orderOk = NoBaAfterEntityData(d, wd);
-            bool onCol = AsBool(ba?.Fields["ApplyOnCollision"]);
-            bool onShk = AsBool(ba?.Fields["ApplyOnShockwave"]);
-            string bn = RefAssetName(ba?.Fields["Buff"]);
-            bool buffDetailsOk = false;
-            if (!string.IsNullOrEmpty(bn))
+            int mag = AsInt((ff?.Fields["Ammo"] as JsonObject)?["MagazineCapacity"], -1);
+
+            var pDoc = LoadDoc(pp);
+            var cp = pDoc.Instances.First(i => i.TypeName == "PVZCharacterProjectileEntityData");
+            bool wave = AsBool(cp.Fields["ManagedByWaveSpawner"], true);
+            float ttl = AsFloat(cp.Fields["TimeToLive"]);
+            int maxCnt = AsInt(cp.Fields["MaxCount"]);
+            int solCnt = AsInt(cp.Fields["SoldierCount"]);
+
+            var cDoc = LoadDoc(cpPath);
+            float ovrHp = AsFloat(cDoc.Instances[0].Fields["OverrideMaxHealth"]);
+
+            bool ok = !hasSm && !AsBool(ws0?["SkipDeployAnimation"], true) && !AsBool(ws0?["SkipFireAnimation"], true)
+                && Math.Abs(AsFloat(wf?.Fields["ReactivateCooldownTime"])) < 0.001f
+                && Math.Abs(spawnDelay) < 0.001f && mag == 1
+                && projRef.Equals(pp, StringComparison.OrdinalIgnoreCase)
+                && !wave && ttl >= 60f && maxCnt >= 1 && solCnt >= 1 && ovrHp >= minHp;
+            if (!ok)
             {
-                var bd = LoadDoc(bn);
-                var ctrl = bd.Instances.FirstOrDefault(i => i.TypeName == "PermanentBuffStateControllerData");
-                var polyEff = bd.Instances.FirstOrDefault(i => i.TypeName == "PolymorphBuffEffectData");
-                bool cancelNull = ctrl != null && ctrl.Fields["CancelInput"] == null;
-                bool hasDispell = bd.Instances.Any(i => i.TypeName == "DispellBuffRestrictorData");
-                string charName = RefAssetName(polyEff?.Fields["Character"]);
-                string tplName = RefAssetName(polyEff?.Fields["Template"]);
-                bool charInWsb = !string.IsNullOrEmpty(charName) && IsInBundle(charName, wsbId, WsbBundle);
-                bool physInWsb = false;
-                if (!string.IsNullOrEmpty(charName))
-                {
-                    var cd = LoadDoc(charName);
-                    var cent = cd.Instances.First(i => i.TypeName == "PVZCharacterEntityData");
-                    string physName = RefAssetName(cent.Fields["CharacterPhysics"]);
-                    physInWsb = !string.IsNullOrEmpty(physName) && IsInBundle(physName, wsbId, WsbBundle);
-                }
-                bool tplAndCustOk = false;
-                if (!string.IsNullOrEmpty(tplName) && IsInBundle(tplName, wsbId, WsbBundle))
-                {
-                    var td = LoadDoc(tplName);
-                    string disp = td.Instances[0].Fields["DisplayName"]?.ToString() ?? "";
-                    string custName = RefAssetName(td.Instances[0].Fields["CustomizeCharacterData"]);
-                    bool dispOk = disp.StartsWith("ID_M_MOD_PAI_POLY_", StringComparison.Ordinal) && localizedSids.Contains(disp);
-                    bool wepsOk = !string.IsNullOrEmpty(custName) && IsInBundle(custName, wsbId, WsbBundle);
-                    if (wepsOk)
-                    {
-                        var cud = LoadDoc(custName);
-                        foreach (var wEntry in (JsonArray)cud.Instances[0].Fields["Weapons"]!)
-                        {
-                            string wn = RefAssetName(wEntry?["Weapon"]);
-                            if (string.IsNullOrEmpty(wn) || !IsInBundle(wn, csbId, CsbBundle) || !IsInBundle(wn, wsbId, WsbBundle))
-                            { wepsOk = false; Console.WriteLine($"  POLY_WEP_BUNDLE {pp} -> {wn}"); }
-                            var wdoc = LoadDoc(wn);
-                            if (!csbNrSet.Contains((wdoc.PartitionGuid, wdoc.PrimaryInstanceGuid)))
-                            { wepsOk = false; Console.WriteLine($"  POLY_WEP_CSBNR {pp} -> {wn}"); }
-                            if (!wsbNrSet.Contains((wdoc.PartitionGuid, wdoc.PrimaryInstanceGuid)))
-                            { wepsOk = false; Console.WriteLine($"  POLY_WEP_WSBNR {pp} -> {wn}"); }
-                        }
-                    }
-                    tplAndCustOk = dispOk && wepsOk;
-                    if (!dispOk) Console.WriteLine($"  POLY_DISP_FAIL {pp}: '{disp}'");
-                }
-                buffDetailsOk = wsbNrSet.Contains((bd.PartitionGuid, bd.PrimaryInstanceGuid))
-                    && cancelNull && hasDispell && charInWsb && physInWsb && tplAndCustOk;
-                if (!buffDetailsOk)
-                    Console.WriteLine($"  POLY_BUFF_FAIL {pp} cancelNull={cancelNull} dispell={hasDispell} charWsb={charInWsb} physWsb={physInWsb} tplCust={tplAndCustOk}");
+                badImitSummons++;
+                Console.WriteLine($"  IMIT_SUMMON_FAIL {key}: sm={hasSm} sdly={spawnDelay} mag={mag} proj={projRef} wave={wave} ttl={ttl} maxC={maxCnt} hp={ovrHp}");
             }
-            bool ok = ba != null && AsBool(ba.Fields["ApplyOnWeaponFire"]) && orderOk && onCol && onShk
-                && Math.Abs(spawnDelay) < 0.001f && !AsBool(ws0?["SkipDeployAnimation"], true) && !AsBool(ws0?["SkipFireAnimation"], true)
-                && Math.Abs(AsFloat(wf?.Fields["ReactivateCooldownTime"])) < 0.001f && buffDetailsOk;
-            if (!ok) { badPolys++; Console.WriteLine($"  POLY_FAIL {pp} ord={orderOk} col={onCol} shk={onShk} sdly={spawnDelay} buffOk={buffDetailsOk}"); }
         }
-        // Verify WSB MeshVariationDatabase contains the 8 cross-bundled polymorph MeshAssets
+        bool hasOldPolyOrMvd = proj.Ebx.Any(e =>
+            e.Name.Contains("poly_imitator_", StringComparison.OrdinalIgnoreCase) ||
+            e.Name.Contains("tpl_imitator_", StringComparison.OrdinalIgnoreCase) ||
+            e.Name.Contains("cust_imitator_", StringComparison.OrdinalIgnoreCase) ||
+            e.Name.Equals("gameplay/weapons/bundling/weaponssharedbundleasset/meshvariationdb_win32", StringComparison.OrdinalIgnoreCase));
+        if (hasOldPolyOrMvd || proj.Chunks.Count != 0)
         {
-            string[] expectedWsbMeshes =
-            {
-                "electricpolefrag02_mesh", "electricpolefrag03_mesh", "electricpolefrag04_mesh",
-                "electricpolefrag05_mesh", "electricpolefrag06_mesh", "electricpolefrag07_mesh",
-                "browncoat_dismemberment_armdefault_mesh", "browncoat_dismemberment_headdefault_mesh"
-            };
-            var wsbMvd = LoadDoc("gameplay/weapons/bundling/weaponssharedbundleasset/meshvariationdb_win32");
-            var mvdMeshNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var e in (JsonArray)wsbMvd.Instances[0].Fields["Entries"]!)
-            {
-                string mn = RefAssetName(e?["Mesh"]);
-                if (!string.IsNullOrEmpty(mn)) mvdMeshNames.Add(Path.GetFileName(mn));
-            }
-            foreach (var em in expectedWsbMeshes)
-            {
-                if (!mvdMeshNames.Contains(em))
-                {
-                    badPolys++;
-                    Console.WriteLine($"  POLY_WSB_MVD_MISSING {em}");
-                }
-            }
+            badImitSummons++;
+            Console.WriteLine($"  IMIT_WSB_LEAK oldPolyOrMvd={hasOldPolyOrMvd} chunks={proj.Chunks.Count}");
         }
-        Console.WriteLine($"POLYMORPHS ({polyBps.Length}) bad={badPolys}");
-        Check(badPolys == 0, $"Polymorph check failed ({badPolys})");
+        Console.WriteLine($"IMITATER_SUMMONS ({imitSummons.Length}) bad={badImitSummons}");
+        Check(badImitSummons == 0, $"Imitater summon check failed ({badImitSummons})");
 
         // 7b. v1.0.5 Ability Fixes verification (Super Goatify, Gather Sun, 5 AI warps, Trample, Shields, 3 Whirlwinds, Chili Twirl, 6 Boss Summons, Overcharge, Heal Belch)
         {

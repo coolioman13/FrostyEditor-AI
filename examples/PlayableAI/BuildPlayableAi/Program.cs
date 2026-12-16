@@ -399,10 +399,10 @@ internal static class Program
         var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["potatomelee"] = "Spud Slam",
-            ["imitatorspawnweapon_gargantuar"] = "Imitate: Gargantuar",
-            ["imitatorspawnweapon_disco"] = "Imitate: Disco Zombie",
-            ["imitatorspawnweapon_baron"] = "Imitate: Baron von Bats",
-            ["imitatorspawnweapon_zensensei"] = "Imitate: Zen Sensei",
+            ["imitatorspawnweapon_gargantuar"] = "Summon: Imitater Gargantuar",
+            ["imitatorspawnweapon_disco"] = "Summon: Imitater Disco Zombie",
+            ["imitatorspawnweapon_baron"] = "Summon: Imitater Baron von Bats",
+            ["imitatorspawnweapon_zensensei"] = "Summon: Imitater Zen Sensei",
             ["hypnoshot"] = "Hypno Bolt",
             ["hypnopulse"] = "Hypno Shockwave",
             ["hypnoleech"] = "Hypno Leech",
@@ -2244,10 +2244,10 @@ internal static class Program
             EnsureEbxInBundle(ab, CsbBundle);
             string aIcon = PickAbilityIcon(ab, spec.IsPlantTeam);
             string? aDesc = null;
-            if (ab.Contains("u_imitatorspawnweapon_gargantuar")) { aIcon = "ui/assets/bossheads/boss_zombie_gargantuar"; aDesc = "Transform into Imitater Gargantuar (3400 HP, Giga Power Pole, Charge Slam, Lightning Strike & Super Jump) for 35s!"; }
-            else if (ab.Contains("u_imitatorspawnweapon_disco")) { aIcon = "ui/assets/bossheads/boss_zombie_disco"; aDesc = "Transform into Imitater Disco Zombie (1600 HP, Disco Blaster, Whirlwind, Disco Super Jump & Backup Dancers) for 35s!"; }
-            else if (ab.Contains("u_imitatorspawnweapon_baron")) { aIcon = "ui/assets/bossheads/boss_zombie_baronvonbats"; aDesc = "Transform into Imitater Baron von Bats (1500 HP, Bat Beam, Shadow Dodge, Bat Warp & Grave Summon) for 35s!"; }
-            else if (ab.Contains("u_imitatorspawnweapon_zensensei")) { aIcon = "ui/assets/bossheads/boss_zombie_zensensei"; aDesc = "Transform into Imitater Zen Sensei (1800 HP, Chi Energy Ball, Dash Punch, Zen High Jump & Decoy Copy) for 35s!"; }
+            if (ab.Contains("u_imitatorspawnweapon_gargantuar")) { aIcon = "ui/assets/bossheads/boss_zombie_gargantuar"; aDesc = "Summon a friendly Imitater Gargantuar boss (1200 HP) to fight for the Plants for 60s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_disco")) { aIcon = "ui/assets/bossheads/boss_zombie_disco"; aDesc = "Summon a friendly Imitater Disco Zombie boss (1000 HP) to fight for the Plants for 60s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_baron")) { aIcon = "ui/assets/bossheads/boss_zombie_baronvonbats"; aDesc = "Summon a friendly Imitater Baron von Bats boss (900 HP) to fight for the Plants for 60s!"; }
+            else if (ab.Contains("u_imitatorspawnweapon_zensensei")) { aIcon = "ui/assets/bossheads/boss_zombie_zensensei"; aDesc = "Summon a friendly Imitater Zen Sensei boss (950 HP) to fight for the Plants for 60s!"; }
             EnsureWeaponUiMetadata(ab, metaDoc, titleSid, aIcon, isPrimary: false, isPlant: spec.IsPlantTeam, forceOverwrite: ab.Contains("u_imitatorspawnweapon_"), customDesc: aDesc);
         }
 
@@ -2478,83 +2478,13 @@ internal static class Program
         s_wsbNrAdds.Add((doc.PartitionGuid, doc.PrimaryInstanceGuid));
     }
 
-    private static void CreateImitaterPolymorph(string formKey, string soldierPath, float formHp, string[] visuals, string[] weapons4, string spawnWeaponBp, string spawnUnlock)
+    private static void ConfigureImitaterSummon(string formKey, string custPath, float overrideHp, string spawnWeaponBp, string spawnProjBp, string spawnUnlock)
     {
-        // 1. CustomizePVZCharacterData cloned from zombie__goat
-        string custName = $"mods/playable_ai/customizations/cust_imitator_{formKey}";
-        var cDoc = CloneVanillaDoc("gameplay/kits/zombie__goat", custName);
-        var cf = cDoc.Instances[0].Fields;
-        var vg = new JsonArray();
-        foreach (var v in visuals)
-        {
-            vg.Add(new JsonObject { ["Visual"] = new JsonArray { ExtPtr(v) } });
-        }
-        cf["VisualGroups"] = vg;
-        cf["OverrideMaxHealth"] = -1f;
-        cf["OverrideSpawnTime"] = -1f;
-        cf["ClearVisualState"] = true;
-        cf["ActiveSlot"] = "WeaponSlot_0";
-        var wArr = new JsonArray();
-        for (int i = 0; i < weapons4.Length; i++)
-        {
-            EnsureEbxInBundle(weapons4[i], CsbBundle);
-            EnsureEbxInBundle(weapons4[i], WsbBundle);
-            var (wPg, wIg) = ResolveAssetGuids(weapons4[i]);
-            s_csbNrAdds.Add((wPg, wIg));
-            wArr.Add(new JsonObject
-            {
-                ["Weapon"] = ExtPtr(weapons4[i]),
-                ["Slot"] = $"WeaponSlot_{i}",
-                ["CustomizationUnlockAssets"] = new JsonArray(),
-                ["UnlockAssets"] = new JsonArray()
-            });
-        }
-        cf["Weapons"] = wArr;
-        SaveAddedDoc(custName, cDoc, CsbBundle, WsbBundle);
-
-        // 2. PVZCharacterSpawnTemplateData cloned from template_zombie_goat
-        string tplName = $"mods/playable_ai/templates/tpl_imitator_{formKey}";
-        string dispSid = $"ID_M_MOD_PAI_POLY_{SafeKey(formKey)}";
-        string dispName = formKey switch
-        {
-            "gargantuar" => "Imitater Gargantuar",
-            "disco" => "Imitater Disco Zombie",
-            "baron" => "Imitater Baron von Bats",
-            "zensensei" => "Imitater Zen Sensei",
-            _ => "Imitater"
-        };
-        AddString(dispSid, dispName);
-        var tDoc = CloneVanillaDoc("gameplay/kits/template_zombie_goat", tplName);
-        tDoc.Instances[0].Fields["CustomizeCharacterData"] = ExtPtr(custName);
-        tDoc.Instances[0].Fields["DisplayName"] = dispSid;
-        SaveAddedDoc(tplName, tDoc, CsbBundle, WsbBundle);
-
-        // 3. BuffData cloned from supergoatify (strip purple tint shaders, keep poof VFX & DispellBuffRestrictorData).
-        // Match 8/8 vanilla PolymorphBuffEffectData buffs: CancelInput = null, KillOnPolymorphEnded = true.
-        string buffName = $"mods/playable_ai/buffs/poly_imitator_{formKey}";
-        var bDoc = CloneVanillaDoc("gameplay/weapons/ai/plant/ai_sunflowerqueen/goattransform/supergoatify", buffName);
-        var bRoot = bDoc.Instances[0].Fields;
-        var poly = bDoc.Instances.First(i => i.TypeName == "PolymorphBuffEffectData");
-        poly.Fields["Character"] = ExtPtr(soldierPath);
-        poly.Fields["Template"] = ExtPtr(tplName);
-        poly.Fields["TimeAsPolymorph"] = 35f;
-        poly.Fields["DamageTakenAsPolymorph"] = Math.Max(200f, formHp - 25f);
-        poly.Fields["OnPolymorphMaxHealthOption"] = "OnPolymorphMaxHealthOptions_MaxHealthOfPolymorph";
-        poly.Fields["OnPolymorphHealthOption"] = "OnPolymorphHealthOptions_MaxHealthOfPolymorphCharacter";
-        poly.Fields["OnUnPolymorphHealthOption"] = "OnUnPolymorphHealthOptions_HealthBeforePolymorph";
-        var vfx = bDoc.Instances.FirstOrDefault(i => i.TypeName == "VFXBuffEffectData");
-        if (vfx != null) vfx.Fields["Effect"] = null; // keep ApplicationEffect transformation poof only
-        var keepEffects = new JsonArray { IntPtr(poly.Id) };
-        if (vfx != null) keepEffects.Add(IntPtr(vfx.Id));
-        bRoot["BuffEffects"] = keepEffects;
-        var ctrl = bDoc.Instances.First(i => i.TypeName == "PermanentBuffStateControllerData");
-        ctrl.Fields["CancelInput"] = null;
-        ctrl.Fields["KillOnPolymorphStarted"] = false;
-        ctrl.Fields["KillOnPolymorphEnded"] = true;
-        SaveAddedDoc(buffName, bDoc, CsbBundle, WsbBundle);
-        s_wsbNrAdds.Add((bDoc.PartitionGuid, bDoc.PrimaryInstanceGuid));
-
-        // 4. Patch imitatorspawnweapon_<form> unlock + blueprint to self-polymorph!
+        // Self-polymorphing a Plant-team player into a Zombie soldier works in CSB-only, but GW2/Cypress enforces
+        // team matching and immediately kicks the player back to the booth. Vanilla GW2's u_imitatorspawnweapon_*
+        // already ships complete Imitater zombie-boss summon projectiles (aizombie_* + zombie_ai*imitator skins)
+        // that spawn friendly Plant-team Imitater zombie bosses — they only failed outside Ops waves because of
+        // ManagedByWaveSpawner=true, TimeToLive=0, SpecialModeWeaponComponentData, and 2s SpawnDelay.
         EnsureEbxInBundle(spawnUnlock, CsbBundle);
         EnsureEbxInBundle(spawnUnlock, WsbBundle);
         var ud = s_ws.LoadEbxDocument(spawnUnlock, fromVanillaOnly: false);
@@ -2564,230 +2494,79 @@ internal static class Program
         if (uwd != null) { uwd["MagCount"] = -1; uwd["MagCapacity"] = 1; uwd["SwitchToPrimaryWhenOutOfAmmo"] = true; }
         s_ws.SaveEbxDocument(spawnUnlock, ud, isAdded: false, checkpoint: false);
 
-        InjectJumpOrPolyBuff(spawnWeaponBp, buffName, reloadTime: 22f, stripProjectiles: true, forceFromVanilla: true);
-        Log($"  Imitater polymorph ready: {formKey} -> {soldierPath} (HP={formHp}, buff={buffName})");
-    }
+        string wpLow = spawnWeaponBp.ToLowerInvariant();
+        var wDoc = s_ws.LoadEbxDocument(wpLow, fromVanillaOnly: true);
+        var wd = wDoc.Instances.First(i => i.TypeName.EndsWith("WeaponData") && i.Fields.ContainsKey("Components"));
+        StripSpecialModeComponents(wDoc, wd);
 
-    private static void CrossBundlePolymorphClosureToWsb(IEnumerable<string> rootAssets)
-    {
-        // All 5 vanilla PolymorphBuffEffectData target soldiers (mpzombie_goat, mpzombie_goatdelivery,
-        // mpplant_chomperdelivery, mpplant_cactus, mpzombie_pirate) — and zero other soldiers — live in
-        // weaponssharedbundleasset (WSB) along with their full transitive EBX/RES/MVD/bundled-CSB-chunk closure
-        // (excluding global startup assets & global zero-bundle chunks). Without them in WSB, BuffData loaded in
-        // WSB cannot resolve PolymorphBuffEffectData.Character / visuals when WSB mounts.
-        var proj = s_ws.RequireProject();
-        var createdByPg = new Dictionary<Guid, string>();
-        foreach (var kv in s_createdAssets) createdByPg[kv.Value.Pg] = kv.Key;
-        var projEbxByName = proj.Ebx.ToDictionary(e => e.Name, StringComparer.OrdinalIgnoreCase);
-        var projResByName = proj.Res.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
-        var allRes = AssetManager.EnumerateResAssetEntries().GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var resByRid = new Dictionary<ulong, ResAssetEntry>();
-        foreach (var r in AssetManager.EnumerateResAssetEntries())
-            if (r.ResRid != 0) resByRid.TryAdd(r.ResRid, r);
-        var csbChunks = new HashSet<Guid>(AssetManager.EnumerateChunkAssetEntries().Where(c => c.IsInBundle(s_csbId) && !c.IsInBundle(s_wsbId)).Select(c => c.Id));
-
-        bool IsGlobalStartup(EbxAssetEntry ve)
+        if (wd.Fields["WeaponStates"] is JsonArray wsArr && wsArr.Count > 0 && wsArr[0] is JsonObject ws0)
         {
-            if (ve.Bundles.Count == 0) return true;
-            foreach (int bid in ve.EnumerateBundles())
-            {
-                string bn = s_ws.GetBundleName(bid);
-                if (bn.Contains("default_settings_win32", StringComparison.OrdinalIgnoreCase) ||
-                    bn.Contains("gameconfigurations/pvz_game", StringComparison.OrdinalIgnoreCase) ||
-                    bn.Contains("uidefaultstaticbundle", StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
+            if (ws0["Weapon"] is JsonObject wAnt) wAnt["AssetGuid"] = "00000000-0000-0000-0000-000000000000";
+            ws0["SkipDeployAnimation"] = false;
+            ws0["SkipFireAnimation"] = false;
         }
+        wd.Fields["WeaponFiringEnabled"] = true;
+        wd.Fields["IsManualSelectionAllowed"] = true;
+        wd.Fields["SwitchToPrimaryWhenOutOfAmmo"] = true;
+        wd.Fields["WaitForFireBeforeSwitchToPrimaryWhenOutOfAmmo"] = true;
+        wd.Fields["FireAndSwitchBackToPrevSupported"] = true;
+        wd.Fields["AllowSwitchingToWeaponOutOfAmmo"] = false;
+        wd.Fields["AllowSwitchingToWeaponReloading"] = false;
+        if (wd.Fields.ContainsKey("GroundWeapon")) wd.Fields["GroundWeapon"] = false;
+        if (wd.Fields.ContainsKey("RootedWeapon")) wd.Fields["RootedWeapon"] = false;
 
-        string ResolveRefName(JsonObject o)
+        var wf = wDoc.Instances.FirstOrDefault(i => i.TypeName == "PVZWeaponFiringData");
+        if (wf != null)
         {
-            if (o["$ref"]?.ToString() != "external") return "";
-            if (!Guid.TryParse(o["partitionGuid"]?.ToString(), out var pg)) return "";
-            if (s_ebxByGuid.TryGetValue(pg, out var ve)) return ve.Name;
-            if (createdByPg.TryGetValue(pg, out var cn)) return cn;
-            return "";
+            wf.Fields["DeployTime"] = 0.1f;
+            wf.Fields["ReactivateCooldownTime"] = 0.0f;
+            if (wf.Fields.ContainsKey("StopWhenFiredTime")) wf.Fields["StopWhenFiredTime"] = 0.0f;
         }
-
-        int addedEbx = 0, addedRes = 0, addedChunks = 0, addedMvd = 0;
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var addedMeshGuids = new HashSet<Guid>();
-        var q = new Queue<string>();
-        foreach (var r in rootAssets)
+        var ff = wDoc.Instances.FirstOrDefault(i => i.TypeName == "FiringFunctionData");
+        if (ff != null)
         {
-            string low = r.ToLowerInvariant();
-            if (visited.Add(low)) q.Enqueue(low);
+            if (ff.Fields["Shot"] is JsonObject sh) sh["SpawnDelay"] = 0.0f;
+            var fl = ff.Fields["FireLogic"]!.AsObject();
+            fl["FireLogicType"] = "fltSingleFire";
+            fl["ReloadType"] = "rtSingleBullet";
+            fl["ReloadTime"] = 22.0f;
+            fl["ReloadThreshold"] = 1.0f;
+            fl["PreFireDelay"] = 0.0f;
+            fl["ForceReloadActionOnFireTrigger"] = true;
+            fl["AlwaysAutoReload"] = true;
+            var am = ff.Fields["Ammo"]!.AsObject();
+            am["MagazineCapacity"] = 1;
+            am["InitialNumberOfMagazines"] = -1;
+            am["NumberOfMagazines"] = -1;
+            am["AutoReplenishMagazine"] = false;
         }
+        s_ws.SaveEbxDocument(wpLow, wDoc, isAdded: false, checkpoint: false);
+        s_alreadyTouchedWeapons.Add(wpLow);
 
-        void EnsureResInWsb(ResAssetEntry re)
+        // Unlock the PVZCharacterProjectileEntityData outside Ops waves (matching sunflowerturret & other boss summons)
+        string ppLow = spawnProjBp.ToLowerInvariant();
+        var pDoc = s_ws.LoadEbxDocument(ppLow, fromVanillaOnly: true);
+        foreach (var cp in pDoc.Instances.Where(i => i.TypeName == "PVZCharacterProjectileEntityData"))
         {
-            if (re.IsInBundle(s_wsbId) || re.Bundles.Count == 0) return;
-            string rLow = re.Name.ToLowerInvariant();
-            if (!projResByName.TryGetValue(rLow, out var pr))
-            {
-                pr = new ProjectResEntry
-                {
-                    Name = rLow,
-                    IsAdded = false,
-                    IsModified = false,
-                    ResType = (uint)re.ResType,
-                    ResTypeName = re.ResType.ToString(),
-                    ResRid = re.ResRid,
-                    ResMetaHex = re.ResMeta != null ? Convert.ToHexString(re.ResMeta) : "00000000000000000000000000000000"
-                };
-                proj.Res.Add(pr);
-                projResByName[rLow] = pr;
-            }
-            if (!pr.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
-            {
-                pr.AddedBundles.Add(WsbBundle);
-                addedRes++;
-            }
-            // Scan RES binary for any CSB-bundled chunks (e.g. MeshSet geometry chunks); never add global zero-bundle chunks.
-            if (re.ResType is ResourceType.MeshSet or ResourceType.AtlasTexture or ResourceType.Texture)
-            {
-                var (data, _, _, _, _) = s_ws.LoadRes(rLow);
-                foreach (Guid cid in MeshSetCodec.FindReferencedChunkIds(data, csbChunks.Contains))
-                    EnsureCsbChunkInWsb(cid);
-            }
+            cp.Fields["ManagedByWaveSpawner"] = false;
+            cp.Fields["TimeToLive"] = 60.0f;
+            cp.Fields["MaxCount"] = 2;
+            cp.Fields["MaxCountCoolDownTime"] = 20.0f;
+            cp.Fields["SoldierCount"] = 1;
+            cp.Fields["Radius"] = 1.5f;
+            cp.Fields["DetonateOnTimeout"] = false;
+            cp.Fields["FollowShooter"] = false;
+            cp.Fields["DestroyOnShooterKilled"] = false;
         }
+        s_ws.SaveEbxDocument(ppLow, pDoc, isAdded: false, checkpoint: false);
 
-        void EnsureCsbChunkInWsb(Guid cid)
-        {
-            if (!csbChunks.Contains(cid)) return;
-            var vc = AssetManager.GetChunkAssetEntry(cid);
-            if (vc == null || vc.IsInBundle(s_wsbId) || !vc.IsInBundle(s_csbId)) return;
-            var pc = proj.FindChunk(cid);
-            if (pc == null)
-            {
-                pc = new ProjectChunkEntry
-                {
-                    Id = cid.ToString("D").ToLowerInvariant(),
-                    IsAdded = false,
-                    IsModified = false,
-                    LogicalOffset = vc.LogicalOffset,
-                    LogicalSize = vc.LogicalSize,
-                    FirstMip = -1
-                };
-                proj.Chunks.Add(pc);
-            }
-            if (!pc.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
-            {
-                pc.AddedBundles.Add(WsbBundle);
-                addedChunks++;
-            }
-        }
+        // Ensure all 4 summoned Imitater zombie bosses have boss-tier HP (Baron & Zen Sensei defaulted to -1 -> 50 HP)
+        string cLow = custPath.ToLowerInvariant();
+        var cDoc = s_ws.LoadEbxDocument(cLow, fromVanillaOnly: true);
+        cDoc.Instances[0].Fields["OverrideMaxHealth"] = overrideHp;
+        s_ws.SaveEbxDocument(cLow, cDoc, isAdded: false, checkpoint: false);
 
-        void WalkNode(JsonNode? node)
-        {
-            if (node is JsonObject o)
-            {
-                if (o["$ref"]?.ToString() == "external")
-                {
-                    string nm = ResolveRefName(o);
-                    if (!string.IsNullOrEmpty(nm) && visited.Add(nm)) q.Enqueue(nm);
-                    return;
-                }
-                if (o.TryGetPropertyValue("ChunkId", out var cidNode) && cidNode != null && Guid.TryParse(cidNode.ToString(), out var cid) && cid != Guid.Empty)
-                    EnsureCsbChunkInWsb(cid);
-                if (o.TryGetPropertyValue("Resource", out var resNode) && resNode is JsonObject ro && ro.TryGetPropertyValue("ResourceId", out var ridNode))
-                {
-                    string rs = ridNode?.ToString() ?? "";
-                    if (ulong.TryParse(rs, out ulong rid) && resByRid.TryGetValue(rid, out var reByRid))
-                        EnsureResInWsb(reByRid);
-                }
-                foreach (var kv in o) WalkNode(kv.Value);
-            }
-            else if (node is JsonArray a)
-            {
-                foreach (var item in a) WalkNode(item);
-            }
-        }
-
-        void DrainQueue()
-        {
-            while (q.Count > 0)
-            {
-                string cur = q.Dequeue();
-                var ve = AssetManager.GetEbxAssetEntry(cur);
-                if (ve != null)
-                {
-                    if (ve.IsInBundle(s_wsbId) || IsGlobalStartup(ve)) continue;
-                    if (!projEbxByName.TryGetValue(cur, out var pe))
-                    {
-                        pe = new ProjectEbxEntry
-                        {
-                            Name = cur,
-                            IsAdded = false,
-                            IsModified = false,
-                            PartitionGuid = ve.Guid.ToString(),
-                            Type = ve.Type ?? string.Empty
-                        };
-                        proj.Ebx.Add(pe);
-                        projEbxByName[cur] = pe;
-                    }
-                    if (!pe.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
-                    {
-                        pe.AddedBundles.Add(WsbBundle);
-                        addedEbx++;
-                    }
-                    if ((ve.Type ?? "").Contains("MeshAsset", StringComparison.OrdinalIgnoreCase))
-                        addedMeshGuids.Add(ve.Guid);
-                    if (allRes.TryGetValue(cur, out var re))
-                        EnsureResInWsb(re);
-                    bool isMod = pe.IsModified;
-                    var doc = s_ws.LoadEbxDocument(cur, fromVanillaOnly: !isMod);
-                    foreach (var inst in doc.Instances) WalkNode(inst.Fields);
-                }
-                else if (projEbxByName.TryGetValue(cur, out var pe) && pe.IsAdded)
-                {
-                    if (!pe.AddedBundles.Contains(WsbBundle, StringComparer.OrdinalIgnoreCase))
-                    {
-                        pe.AddedBundles.Add(WsbBundle);
-                        addedEbx++;
-                    }
-                    var doc = s_ws.LoadEbxDocument(cur, fromVanillaOnly: false);
-                    foreach (var inst in doc.Instances) WalkNode(inst.Fields);
-                }
-            }
-        }
-
-        DrainQueue();
-
-        // Copy matching MeshVariationDatabase entries from CSB MVD -> WSB MVD for cross-bundled MeshAssets
-        // (and enqueue any TextureParameters referenced by those MVD entries).
-        if (addedMeshGuids.Count > 0)
-        {
-            const string csbMvdPath = "gameplay/kits/bundling/characterssharedbundleasset/meshvariationdb_win32";
-            const string wsbMvdPath = "gameplay/weapons/bundling/weaponssharedbundleasset/meshvariationdb_win32";
-            var csbMvd = s_ws.LoadEbxDocument(csbMvdPath, fromVanillaOnly: true);
-            var wsbMvd = s_ws.LoadEbxDocument(wsbMvdPath, fromVanillaOnly: true);
-            var wsbEntries = wsbMvd.Instances[0].Fields["Entries"]!.AsArray();
-            var existingKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var e in wsbEntries)
-            {
-                if (e is JsonObject eo && eo["Mesh"] is JsonObject mo)
-                    existingKeys.Add($"{mo["partitionGuid"]}#{eo["VariationAssetNameHash"]}");
-            }
-            foreach (var e in csbMvd.Instances[0].Fields["Entries"]!.AsArray())
-            {
-                if (e is not JsonObject eo || eo["Mesh"] is not JsonObject mo) continue;
-                if (!Guid.TryParse(mo["partitionGuid"]?.ToString(), out var mg) || !addedMeshGuids.Contains(mg)) continue;
-                string key = $"{mo["partitionGuid"]}#{eo["VariationAssetNameHash"]}";
-                if (!existingKeys.Add(key)) continue;
-                var clone = eo.DeepClone();
-                wsbEntries.Add(clone);
-                WalkNode(clone);
-                addedMvd++;
-            }
-            if (addedMvd > 0)
-            {
-                s_ws.SaveEbxDocument(wsbMvdPath, wsbMvd, isAdded: false, checkpoint: false);
-                DrainQueue();
-            }
-        }
-
-        Log($"Cross-bundled Imitater polymorph closure to WSB: +{addedEbx} EBX, +{addedRes} RES, +{addedChunks} bundled CSB chunks, +{addedMvd} WSB MVD entries.");
+        Log($"  Imitater boss summon ready: {formKey} -> {ppLow} (HP={overrideHp}, TTL=60s, MaxCount=2)");
     }
 
     private static void UpdateNetworkRegistry(string nrName, HashSet<(Guid Pg, Guid Ig)> toAdd)
@@ -3240,11 +3019,11 @@ internal static class Program
         // Update project metadata
         var proj = s_ws.RequireProject();
         proj.Details.Title = "PlayableAI";
-        proj.Details.Version = "1.0.6";
+        proj.Details.Version = "1.0.7";
         proj.Details.Author = "Antigravity AI (Frosty AI-Friendly)";
         proj.Details.Category = "Gameplay";
-        proj.Details.Description = "Full Playable AI expansion for PvZ GW2 (Solo Play / Cypress private server). Adds 32 playable non-turret AI, bosses, Gnomes & special characters (15 Plants/Gnomes + 17 Zombies; excludes broken Renegade Imp/Mech), fixes Imitater's 4 boss self-polymorph transformations (Gargantuar, Disco Zombie, Baron von Bats, Zen Sensei) and equips all 61 Plant primary weapons (no Zombie classes), fixes Super Goatify, Gather Sun, Gnome Time Warp & all 5 AI warp/dodge abilities, Giga-Torchwood Trample, Spooky Squash Fire Breath, Gnome/Future shields, spinning whirlwinds, all 6 boss summons, Hypno Leech/Tether, Gargantuar Super Jump & all AI jump abilities, auto-pairs variant models/costumes with their primary weapons, heavily buffs Hypno-Shroom and weak horde AI, enables scrollable character select, fixes booth-switch black screens and custom/ability keybinds, and includes temporary Unlock All (while active).";
-        proj.Metadata.Notes = "v1.0.6: Fixed Imitater's 4 self-polymorph transformations (cross-bundled the 4 polymorph target soldiers, their cloned physics, imitator visual unlocks, full transitive CSB->WSB closure, bundled CSB chunks, and 8 WSB MeshVariationDatabase entries matching 5/5 vanilla polymorph targets; inserted BuffApplicatorComponentData at index 0 before EntityData matching 90/90 vanilla ApplyOnWeaponFire weapons; set SpawnDelay=0, ApplyOnCollision/ApplyOnShockwave=true, CancelInput=null matching 8/8 vanilla polymorphs, kept DispellBuffRestrictorData, localized template DisplayNames, and swapped Slot 3 primary placeholders to real summon abilities). Also fixed remaining broken/weak abilities: inserted BuffApplicatorComponentData before EntityData on discojump & singularityteleport_weapon, cleared stale melee-cancel flags & GroundWeapon/RootedWeapon on ConfigureFireBuffWeapon, fixed capetwirlchili_weapon TeamComponentData (Team1->Team2), rebuilt Spooky Squash Fire Breath on a real fire trapezoid aura (replacing self-applied hostile burn), cleared RootedWeapon on 5 AI laser weapons & StopWhenFiredTime on Zen Sensei Energy Ball, matched Hypno Leech/Tether break distance to 26m & fixed ForceReloadActionOnFireTrigger=false, fixed 0.1m reach on coffinheadbutt/flagmunch/gravediggermunch & buffed weak AI melee, converted yetiiceblast/dashpunch to fltSingleFire, stripped empty/blocking SpecialModeWeaponComponentData on firebreath/volcanobreath/inhale/summons, added 25 blast damage to Laser Goat Impulse Grenade, and removed Citron Energy Shield & Chomper Burrow (broken without home-soldier shield/render components) from Imitater's swappable pools.";
+        proj.Details.Description = "Full Playable AI expansion for PvZ GW2 (Solo Play / Cypress private server). Adds 32 playable non-turret AI, bosses, Gnomes & special characters (15 Plants/Gnomes + 17 Zombies; excludes broken Renegade Imp/Mech), equips Imitater with all 61 Plant primary weapons (no Zombie classes) and 4 friendly Imitater zombie-boss summons (Gargantuar, Disco Zombie, Baron von Bats, Zen Sensei), fixes Super Goatify, Gather Sun, Gnome Time Warp & all 5 AI warp/dodge abilities, Giga-Torchwood Trample, Spooky Squash Fire Breath, Gnome/Future shields, spinning whirlwinds, all 10 boss summons, Hypno Leech/Tether, Gargantuar Super Jump & all AI jump abilities, auto-pairs variant models/costumes with their primary weapons, heavily buffs Hypno-Shroom and weak horde AI, enables scrollable character select, fixes booth-switch black screens and custom/ability keybinds, and includes temporary Unlock All (while active).";
+        proj.Metadata.Notes = "v1.0.7: Converted Imitater's 4 zombie-boss abilities (u_imitatorspawnweapon_gargantuar/disco/baron/zensensei) from cross-team self-polymorphs (which triggered GW2's team check and sent Plant-team players back to the booth) into friendly Plant-team Imitater zombie-boss summons using GW2's native PVZCharacterProjectileEntityData (ManagedByWaveSpawner=false, TimeToLive=60s, MaxCount=2, stripped SpecialModeWeaponComponentData, SpawnDelay=0, boss-tier HP 900-1200) and removed the WSB polymorph cross-bundle closure that caused a server startup crash. Keeps all v1.0.6 ability fixes (BuffApplicatorComponentData ordering before EntityData on discojump & singularityteleport_weapon, cleared stale melee-cancel flags & GroundWeapon/RootedWeapon, capetwirlchili_weapon Team2, Spooky Squash Fire Breath trapezoid aura, unrooted AI lasers, Zen Sensei Energy Ball StopWhenFiredTime=0, Hypno Leech/Tether 26m range & ForceReloadActionOnFireTrigger=false, fixed 0.1m melee reach & weak AI melee buffs, fltSingleFire on yetiiceblast/dashpunch, stripped blocking SpecialMode components, 25 blast damage on Impulse Grenade, and removed Citron Energy Shield & Chomper Burrow from Imitater's pools).";
 
         // Load donors
         s_donorGargSoldier = s_ws.LoadEbxDocument("mods/playable_gargantuar/soldiers/mpzombie_gargantuar", fromVanillaOnly: false);
@@ -3393,7 +3172,7 @@ internal static class Program
             new KitSpec(
                 Id: "plant_imitator", IsPlantTeam: true,
                 DisplayName: "Imitater",
-                Description: "Master of disguise! Equip any of 61 Plant primary weapons in the customization booth, then transform into Imitater Gargantuar, Disco Zombie, Baron von Bats, or Zen Sensei - or swap in compatible abilities!",
+                Description: "Master of disguise! Equip any of 61 Plant primary weapons in the customization booth, then summon friendly Imitater zombie bosses (Gargantuar, Disco Zombie, Baron von Bats, Zen Sensei) — or swap in compatible Plant & boss abilities!",
                 SourceBlueprint: "gameplay/soldiers/ai/aiplant_imitator", MaxHp: 450f,
                 KitIcon: "ui/assets/bossheads/boss_plants_imitator",
                 Costumes: new[] { new CostumeDef("characters/plants/boss/imitator/body/imitator_body_imitator_unlockasset", "Classic Imitater") },
@@ -4123,75 +3902,34 @@ internal static class Program
         }
         Log($"Updated PlayerEntryComponentData input refs on {s_fixedInputSoldiers} soldiers.");
 
-        // 4. Create Imitater's 4 self-polymorph abilities!
-        CreateImitaterPolymorph(
-            "gargantuar", soldierById["zombie_gargantuar"], 3400f,
-            new[] { "characters/zombie/boss/gargantuar/body/gargantuar_body_imitator_unlockasset", "characters/zombie/boss/gargantuar/prop/gargantuar_prop_pole_unlockasset" },
-            new[]
-            {
-                "gameplay/weapons/_playablebosses/gigagargantuar/gigapowerpole/u_gigapowerpole",
-                "gameplay/weapons/ai/zombie/gargantuar/telephonepoleslam/u_gigagargantuarchargeslam",
-                "gameplay/weapons/ai/zombie/gigagargantuar/gigalightningstrike/u_ai_gigalightningstrike",
-                "gameplay/weapons/ai/zombie/gargantuar/u_gargantuarjump"
-            },
+        // 4. Configure Imitater's 4 friendly Imitater zombie-boss summon abilities (native PVZCharacterProjectileEntityData)!
+        ConfigureImitaterSummon(
+            "gargantuar",
+            "gameplay/soldiers/customizations/zombie_aigargantuarimitator", 1200f,
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_gargantuar_weapon",
+            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_gargantuar_projectile",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_gargantuar");
 
-        CreateImitaterPolymorph(
-            "disco", soldierById["zombie_disco"], 1600f,
-            new[] { "characters/zombie/horde/browncoat/costume/browncoat_costume_discoimitator_unlockasset", "characters/zombie/horde/browncoat/head/browncoat_head_default_unlockasset" },
-            new[]
-            {
-                "gameplay/weapons/ai/zombie/discozombie/aidiscogun/u_aidiscogun",
-                "gameplay/weapons/ai/zombie/discozombie/aidiscowhirlwind/u_aidiscowhirlwind",
-                "gameplay/weapons/ai/zombie/discozombie/ai_discojump/u_discojump",
-                "gameplay/weapons/ai/zombie/discozombie/ai_disco_backupdancers/u_ai_disco_backupdancers"
-            },
+        ConfigureImitaterSummon(
+            "disco",
+            "gameplay/soldiers/customizations/zombie_aidiscozombieimitator", 1000f,
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_weapon",
+            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_disco_projectile",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_disco");
 
-        CreateImitaterPolymorph(
-            "baron", soldierById["zombie_baronvonbats"], 1500f,
-            new[] { "characters/zombie/horde/browncoat/costume/browncoat_costume_vampireimitator_unlockasset" },
-            new[]
-            {
-                "gameplay/weapons/ai/zombie/gravedigger/batbeam/u_ai_batbeam",
-                "gameplay/weapons/ai/zombie/gravedigger/hitwarpdodge/u_ai_hitwarpdodge",
-                "gameplay/weapons/ai/zombie/gravedigger/batwarp/u_ai_batwarp",
-                "gameplay/weapons/ai/zombie/gravemancer/gravemancersummon/u_gravemancersummon"
-            },
+        ConfigureImitaterSummon(
+            "baron",
+            "gameplay/soldiers/customizations/zombie_aigravediggerimitator", 900f,
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_weapon",
+            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_baron_projectile",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_baron");
 
-        CreateImitaterPolymorph(
-            "zensensei", soldierById["zombie_zensensei"], 1800f,
-            new[] { "characters/zombie/boss/zensensei/body/zensensei_body_imitator_unlockasset", "characters/zombie/boss/zensensei/faceprop/zensensei_faceprop_default_unlockasset" },
-            new[]
-            {
-                "gameplay/weapons/ai/zombie/zensensei/energyball/u_energyball",
-                "gameplay/weapons/ai/zombie/zensensei/dashpunch/u_ai_dashpunch",
-                "gameplay/weapons/ai/zombie/zensensei/highjump/u_zensenseihighjump",
-                "gameplay/weapons/ai/zombie/zensensei/decoycopy/u_decoycopy"
-            },
+        ConfigureImitaterSummon(
+            "zensensei",
+            "gameplay/soldiers/customizations/zombie_aizensenseiimitator", 950f,
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_weapon",
+            "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/imitatorspawnweapon_zensensei_projectile",
             "gameplay/weapons/ai/plant/imitator/imitatorspawnweapon/u_imitatorspawnweapon_zensensei");
-
-        // 4b. Cross-bundle the 4 polymorph target soldiers, their cloned physics, imitator visuals,
-        // and full transitive CSB->WSB closure (EBX + RES + bundled CSB chunks + WSB MVD) into WSB.
-        CrossBundlePolymorphClosureToWsb(new[]
-        {
-            soldierById["zombie_gargantuar"],
-            soldierById["zombie_disco"],
-            soldierById["zombie_baronvonbats"],
-            soldierById["zombie_zensensei"],
-            "characters/zombie/boss/gargantuar/body/gargantuar_body_imitator_unlockasset",
-            "characters/zombie/boss/gargantuar/prop/gargantuar_prop_pole_unlockasset",
-            "characters/zombie/horde/browncoat/costume/browncoat_costume_discoimitator_unlockasset",
-            "characters/zombie/horde/browncoat/head/browncoat_head_default_unlockasset",
-            "characters/zombie/horde/browncoat/costume/browncoat_costume_vampireimitator_unlockasset",
-            "characters/zombie/boss/zensensei/body/zensensei_body_imitator_unlockasset",
-            "characters/zombie/boss/zensensei/faceprop/zensensei_faceprop_default_unlockasset"
-        });
 
         // 5. Expand baseline Gargantuar kit & build all 31 new kits!
         ExpandGargantuarBaselineKit();
@@ -4216,10 +3954,6 @@ internal static class Program
         }
 
         // 6. Patch all referenced AI weapons (after both primary & ability sets are complete!)
-        // Also ensure Imitater's 4 polymorph combat weapons are in primary/ability sets
-        s_allAiPrimaryWeapons.Add("gameplay/weapons/ai/zombie/discozombie/aidiscogun/u_aidiscogun");
-        s_allAiPrimaryWeapons.Add("gameplay/weapons/ai/zombie/gravedigger/batbeam/u_ai_batbeam");
-        s_allAiPrimaryWeapons.Add("gameplay/weapons/ai/zombie/zensensei/energyball/u_energyball");
         foreach (var w in s_allAiPrimaryWeapons) PatchAiWeapon(w, isPrimary: true, isPlant: w.Contains("/plant/"));
         foreach (var w in s_allAiAbilityWeapons) PatchAiWeapon(w, isPrimary: false, isPlant: w.Contains("/plant/"));
         Log($"Patched {s_alreadyTouchedWeapons.Count} AI weapon blueprints for human playability & buffs.");
